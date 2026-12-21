@@ -444,6 +444,42 @@ bool saveAttendance(int id, String type) {
 }
 
 // ==========================================
+// 10A. SEND ATTENDANCE TO LAPTOP
+// ==========================================
+
+void sendAttendanceForSync() {
+
+  if (!sdReady) {
+    Serial.println("SYNC_ERROR: SD NOT READY");
+    return;
+  }
+
+  File file = SD.open(FILE_NAME, FILE_READ);
+
+  if (!file) {
+    Serial.println("SYNC_ERROR: FILE OPEN FAILED");
+    return;
+  }
+
+  Serial.println("SYNC_BEGIN");
+
+  while (file.available()) {
+
+    String line = file.readStringUntil('\n');
+    line.trim();
+
+    if (line.length() > 0) {
+      Serial.print("EVENT:");
+      Serial.println(line);
+    }
+  }
+
+  file.close();
+
+  Serial.println("SYNC_END");
+}
+
+// ==========================================
 // 11. SERIAL MOCK FINGERPRINT
 // ==========================================
 
@@ -664,6 +700,11 @@ void checkSerialCommands() {
   else if (command == "CLEAR") {
 
     clearAttendance();
+  }
+
+  else if (command == "SYNC") {
+
+    sendAttendanceForSync();
   }
 
   else if (command == "STATUS") {
