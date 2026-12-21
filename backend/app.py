@@ -1,6 +1,9 @@
 import sqlite3
 import csv
 import io
+import subprocess
+import sys
+import threading
 
 from pathlib import Path
 from datetime import date
@@ -775,6 +778,66 @@ def import_events():
         if connection:
             connection.close()
 
+# ==========================================
+# WEBSITE USB SYNCHRONIZATION
+# ==========================================
+
+sync_lock = threading.Lock()
+
+
+@app.route("/api/sync", methods=["POST"])
+def synchronize_attendance():
+
+    if not sync_lock.acquire(blocking=False):
+        return jsonify({
+            "success": False,
+            "error": "Synchronization is already running."
+        }), 409
+
+    try:
+        script_path = PROJECT_ROOT / "backend" / "sync_serial.py"
+
+        result = subprocess.run(
+            [sys.executable, str(script_path)],
+            capture_output=True,
+            text=True,
+            timeout=70,
+            cwd=str(PROJECT_ROOT)
+        )
+
+        output = result.stdout or ""
+        errors = result.stderr or ""
+
+        success = (
+            "SYNCHRONIZATION FINISHED" in output
+            or "No attendance records found." in output
+        )
+
+        return jsonify({
+            "success": success,
+            "message": (
+                "Synchronization completed."
+                if success
+                else "Synchronization failed."
+            ),
+            "output": output,
+            "errors": errors
+        }), 200 if success else 500
+
+    except subprocess.TimeoutExpired:
+        return jsonify({
+            "success": False,
+            "error": "Synchronization timed out."
+        }), 504
+
+    except Exception as error:
+        return jsonify({
+            "success": False,
+            "error": str(error)
+        }), 500
+
+    finally:
+        sync_lock.release()
 
 # ==========================================
 # START SERVER

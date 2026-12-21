@@ -1,316 +1,610 @@
 <!DOCTYPE html>
 <html lang="en">
-
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
 
-    <title>StaffPulse | Attendance Dashboard</title>
+    <title>STAFF_TRACK | Attendance Management</title>
 
     <link rel="stylesheet" href="/dashboard/style.css">
 </head>
 
 <body>
 
-<div class="sidebar">
+<div class="app">
 
-    <div class="brand">
-        <div class="brand-icon">S</div>
-        <div>
-            <h2>StaffPulse</h2>
-            <p>ATTENDANCE SYSTEM</p>
+    <!-- SIDEBAR -->
+    <aside class="sidebar">
+
+        <div class="brand">
+            <div class="brand-icon">ST</div>
+
+            <div>
+                <h2>STAFF_TRACK</h2>
+                <span>Attendance System</span>
+            </div>
         </div>
-    </div>
 
-    <nav>
-        <button class="nav-btn active" data-section="overview">Overview</button>
-        <button class="nav-btn" data-section="staff">Staff Management</button>
-        <button class="nav-btn" data-section="attendance">Attendance</button>
-        <button class="nav-btn" data-section="reports">Reports</button>
-        <button class="nav-btn" data-section="system">System Status</button>
-    </nav>
+        <div class="school-label">
+            SCHOOL MANAGEMENT
+        </div>
 
-    <div class="sidebar-bottom">
-        <span class="status-dot"></span>
-        Local System
-        <p>Offline-first attendance</p>
-    </div>
+        <nav class="navigation">
+
+            <button class="nav-btn active" data-page="overview">
+                <span>▦</span> Dashboard
+            </button>
+
+            <button class="nav-btn" data-page="staff">
+                <span>♙</span> Teachers
+            </button>
+
+            <button class="nav-btn" data-page="attendance">
+                <span>▤</span> Attendance
+            </button>
+
+            <button class="nav-btn" data-page="history">
+                <span>◷</span> History
+            </button>
+
+            <button class="nav-btn" data-page="reports">
+                <span>▧</span> Reports
+            </button>
+
+            <button class="nav-btn" data-page="sync">
+                <span>⟳</span> Synchronisation
+            </button>
+
+            <button class="nav-btn" data-page="system">
+                <span>⚙</span> System
+            </button>
+
+        </nav>
+
+        <div class="sidebar-footer">
+            <div class="status-dot"></div>
+            Offline-first attendance system
+        </div>
+
+    </aside>
+
+
+    <!-- MAIN CONTENT -->
+    <main class="main">
+
+        <header class="topbar">
+
+            <div>
+                <div class="school-name">Eden Pre-Primary School</div>
+                <h1 id="page-title">Dashboard</h1>
+                <p id="page-subtitle">Attendance overview and daily activity</p>
+            </div>
+
+            <div class="top-actions">
+                <span id="current-date"></span>
+                <button class="btn btn-light" onclick="refreshCurrentPage()">
+                    ↻ Refresh
+                </button>
+            </div>
+
+        </header>
+
+
+        <!-- DASHBOARD -->
+        <section class="page active" id="overview">
+
+            <div class="welcome-card">
+                <div>
+                    <span class="welcome-label">STAFF ATTENDANCE MANAGEMENT</span>
+                    <h2>Welcome to STAFF_TRACK</h2>
+                    <p>Monitor staff attendance, manage teachers and synchronise kiosk records.</p>
+                </div>
+
+                <div class="welcome-icon">ST</div>
+            </div>
+
+
+            <div class="stats-grid">
+
+                <div class="stat-card">
+                    <span class="stat-label">Total Teachers</span>
+                    <h2 id="total-staff">0</h2>
+                    <span class="stat-description">Registered teachers</span>
+                </div>
+
+                <div class="stat-card">
+                    <span class="stat-label">Active Teachers</span>
+                    <h2 id="active-staff">0</h2>
+                    <span class="stat-description">Currently active</span>
+                </div>
+
+                <div class="stat-card">
+                    <span class="stat-label">Today's IN</span>
+                    <h2 id="today-in">0</h2>
+                    <span class="stat-description">Recorded check-ins</span>
+                </div>
+
+                <div class="stat-card">
+                    <span class="stat-label">Today's OUT</span>
+                    <h2 id="today-out">0</h2>
+                    <span class="stat-description">Recorded check-outs</span>
+                </div>
+
+                <div class="stat-card warning-card">
+                    <span class="stat-label">Missing Check-outs</span>
+                    <h2 id="missing-count">0</h2>
+                    <span class="stat-description">Require attention</span>
+                </div>
+
+            </div>
+
+
+            <div class="section-card">
+
+                <div class="section-heading">
+                    <div>
+                        <h3>Today's Attendance</h3>
+                        <p>Latest attendance records</p>
+                    </div>
+
+                    <button class="btn btn-light" onclick="navigateTo('attendance')">
+                        View all →
+                    </button>
+                </div>
+
+                <div class="table-wrapper">
+
+                    <table>
+                        <thead>
+                            <tr>
+                                <th>Teacher ID</th>
+                                <th>Teacher Name</th>
+                                <th>IN Time</th>
+                                <th>OUT Time</th>
+                                <th>Status</th>
+                            </tr>
+                        </thead>
+
+                        <tbody id="dashboard-table">
+                            <tr>
+                                <td colspan="5" class="empty">Loading records...</td>
+                            </tr>
+                        </tbody>
+                    </table>
+
+                </div>
+
+            </div>
+
+        </section>
+
+
+        <!-- TEACHERS -->
+        <section class="page" id="staff">
+
+            <div class="section-card">
+
+                <div class="section-heading">
+                    <div>
+                        <h3>Add New Teacher</h3>
+                        <p>Register a teacher in the attendance system</p>
+                    </div>
+                </div>
+
+                <form id="staff-form" class="form-grid">
+
+                    <div class="form-group">
+                        <label>Teacher ID</label>
+                        <input id="staff-id" type="text"
+                               placeholder="Example: T004" required>
+                    </div>
+
+                    <div class="form-group">
+                        <label>Teacher Name</label>
+                        <input id="staff-name" type="text"
+                               placeholder="Enter teacher name" required>
+                    </div>
+
+                    <div class="form-group form-button">
+                        <button class="btn btn-primary" type="submit">
+                            + Add Teacher
+                        </button>
+                    </div>
+
+                </form>
+
+                <p id="staff-message" class="message"></p>
+
+            </div>
+
+
+            <div class="section-card">
+
+                <div class="section-heading">
+                    <div>
+                        <h3>Teacher Directory</h3>
+                        <p>Manage registered teachers and fingerprint mappings</p>
+                    </div>
+
+                    <button class="btn btn-light" onclick="loadStaff()">
+                        ↻ Refresh
+                    </button>
+                </div>
+
+                <div class="table-wrapper">
+
+                    <table>
+                        <thead>
+                            <tr>
+                                <th>Teacher ID</th>
+                                <th>Name</th>
+                                <th>Fingerprint ID</th>
+                                <th>Status</th>
+                                <th>Actions</th>
+                            </tr>
+                        </thead>
+
+                        <tbody id="staff-table">
+                            <tr>
+                                <td colspan="5" class="empty">Loading teachers...</td>
+                            </tr>
+                        </tbody>
+                    </table>
+
+                </div>
+
+            </div>
+
+        </section>
+
+
+        <!-- ATTENDANCE -->
+        <section class="page" id="attendance">
+
+            <div class="section-card">
+
+                <div class="section-heading">
+                    <div>
+                        <h3>Daily Attendance</h3>
+                        <p>View attendance for a selected date</p>
+                    </div>
+                </div>
+
+                <div class="filter-row">
+
+                    <div class="form-group">
+                        <label>Select Date</label>
+                        <input type="date" id="attendance-filter">
+                    </div>
+
+                    <button class="btn btn-primary" onclick="loadAttendance()">
+                        Apply Filter
+                    </button>
+
+                </div>
+
+                <div class="table-wrapper">
+
+                    <table>
+                        <thead>
+                            <tr>
+                                <th>Teacher ID</th>
+                                <th>Name</th>
+                                <th>IN Time</th>
+                                <th>OUT Time</th>
+                                <th>Status</th>
+                            </tr>
+                        </thead>
+
+                        <tbody id="attendance-table">
+                            <tr>
+                                <td colspan="5" class="empty">Select a date.</td>
+                            </tr>
+                        </tbody>
+                    </table>
+
+                </div>
+
+            </div>
+
+
+            <div class="section-card">
+
+                <div class="section-heading">
+                    <div>
+                        <h3>Missing Check-outs</h3>
+                        <p>Teachers who have checked in but have no recorded checkout</p>
+                    </div>
+                </div>
+
+                <div class="table-wrapper">
+
+                    <table>
+                        <thead>
+                            <tr>
+                                <th>Teacher ID</th>
+                                <th>Name</th>
+                                <th>IN Time</th>
+                                <th>Status</th>
+                            </tr>
+                        </thead>
+
+                        <tbody id="missing-table">
+                            <tr>
+                                <td colspan="4" class="empty">No records loaded.</td>
+                            </tr>
+                        </tbody>
+                    </table>
+
+                </div>
+
+            </div>
+
+        </section>
+
+
+        <!-- HISTORY -->
+        <section class="page" id="history">
+
+            <div class="section-card">
+
+                <div class="section-heading">
+                    <div>
+                        <h3>Attendance History</h3>
+                        <p>Search historical attendance records</p>
+                    </div>
+                </div>
+
+                <div class="filter-row">
+
+                    <div class="form-group">
+                        <label>From</label>
+                        <input type="date" id="history-start">
+                    </div>
+
+                    <div class="form-group">
+                        <label>To</label>
+                        <input type="date" id="history-end">
+                    </div>
+
+                    <div class="form-group">
+                        <label>Teacher ID (Optional)</label>
+                        <input type="text" id="history-staff"
+                               placeholder="Example: T001">
+                    </div>
+
+                    <button class="btn btn-primary" onclick="loadHistory()">
+                        Search
+                    </button>
+
+                </div>
+
+                <div class="table-wrapper">
+
+                    <table>
+                        <thead>
+                            <tr>
+                                <th>Event ID</th>
+                                <th>Teacher ID</th>
+                                <th>Event</th>
+                                <th>Date & Time</th>
+                                <th>Device</th>
+                            </tr>
+                        </thead>
+
+                        <tbody id="history-table">
+                            <tr>
+                                <td colspan="5" class="empty">
+                                    Select filters and search.
+                                </td>
+                            </tr>
+                        </tbody>
+                    </table>
+
+                </div>
+
+            </div>
+
+        </section>
+
+
+        <!-- REPORTS -->
+        <section class="page" id="reports">
+
+            <div class="section-card">
+
+                <div class="section-heading">
+                    <div>
+                        <h3>Attendance Reports</h3>
+                        <p>Generate and export attendance reports</p>
+                    </div>
+                </div>
+
+                <div class="filter-row">
+
+                    <div class="form-group">
+                        <label>Start Date</label>
+                        <input type="date" id="report-start">
+                    </div>
+
+                    <div class="form-group">
+                        <label>End Date</label>
+                        <input type="date" id="report-end">
+                    </div>
+
+                    <div class="form-group">
+                        <label>Teacher ID (Optional)</label>
+                        <input type="text" id="report-staff"
+                               placeholder="Example: T001">
+                    </div>
+
+                </div>
+
+                <div class="report-actions">
+
+                    <button class="btn btn-primary" onclick="downloadReport()">
+                        ↓ Download CSV
+                    </button>
+
+                    <button class="btn btn-secondary" onclick="printReport()">
+                        Print / Save as PDF
+                    </button>
+
+                </div>
+
+                <div class="info-box">
+                    <strong>PDF tip:</strong>
+                    Select "Print / Save as PDF", then choose
+                    "Save as PDF" in your browser's print window.
+                </div>
+
+            </div>
+
+        </section>
+
+
+        <!-- SYNCHRONISATION -->
+        <section class="page" id="sync">
+
+            <div class="sync-card">
+
+                <div class="sync-icon">⟳</div>
+
+                <h2>Synchronise Attendance</h2>
+
+                <p>
+                    Transfer attendance records stored on the ESP32
+                    microSD card into the STAFF_TRACK database.
+                </p>
+
+                <div class="sync-steps">
+
+                    <div class="sync-step">
+                        <span>1</span>
+                        Connect the ESP32 to the admin laptop using USB.
+                    </div>
+
+                    <div class="sync-step">
+                        <span>2</span>
+                        Close the Arduino Serial Monitor.
+                    </div>
+
+                    <div class="sync-step">
+                        <span>3</span>
+                        Click the synchronisation button below.
+                    </div>
+
+                </div>
+
+                <button class="btn btn-primary sync-button"
+                        id="sync-button"
+                        onclick="synchronizeAttendance()">
+                    ⟳ Synchronise Attendance
+                </button>
+
+                <p id="sync-status" class="sync-status">
+                    Ready to synchronise.
+                </p>
+
+            </div>
+
+
+            <div class="section-card">
+
+                <div class="section-heading">
+                    <div>
+                        <h3>Synchronisation Results</h3>
+                        <p>Details returned by the ESP32 and database</p>
+                    </div>
+                </div>
+
+                <div class="sync-results" id="sync-results">
+                    No synchronisation has been performed in this session.
+                </div>
+
+            </div>
+
+        </section>
+
+
+        <!-- SYSTEM -->
+        <section class="page" id="system">
+
+            <div class="stats-grid">
+
+                <div class="stat-card">
+                    <span class="stat-label">Backend</span>
+                    <h2 id="backend-status">Checking...</h2>
+                    <span class="stat-description">Flask server</span>
+                </div>
+
+                <div class="stat-card">
+                    <span class="stat-label">Database</span>
+                    <h2 id="database-status">Checking...</h2>
+                    <span class="stat-description">SQLite connection</span>
+                </div>
+
+                <div class="stat-card">
+                    <span class="stat-label">Registered Teachers</span>
+                    <h2 id="system-staff">0</h2>
+                    <span class="stat-description">Database records</span>
+                </div>
+
+                <div class="stat-card">
+                    <span class="stat-label">Attendance Events</span>
+                    <h2 id="system-events">0</h2>
+                    <span class="stat-description">Stored events</span>
+                </div>
+
+            </div>
+
+
+            <div class="section-card">
+
+                <h3>System Information</h3>
+
+                <div class="system-info">
+                    <div>
+                        <span>Application</span>
+                        <strong>STAFF_TRACK</strong>
+                    </div>
+
+                    <div>
+                        <span>School</span>
+                        <strong>Eden Pre-Primary School</strong>
+                    </div>
+
+                    <div>
+                        <span>Backend</span>
+                        <strong>Python Flask</strong>
+                    </div>
+
+                    <div>
+                        <span>Database</span>
+                        <strong>SQLite</strong>
+                    </div>
+
+                    <div>
+                        <span>Attendance Device</span>
+                        <strong>ESP32 Kiosk</strong>
+                    </div>
+
+                    <div>
+                        <span>Data Transfer</span>
+                        <strong>USB Serial Synchronisation</strong>
+                    </div>
+                </div>
+
+            </div>
+
+        </section>
+
+    </main>
 
 </div>
 
 
-<main class="main">
-
-    <header>
-        <div>
-            <p class="eyebrow">EDEN PRE-PRIMARY SCHOOL</p>
-            <h1 id="page-title">Overview</h1>
-            <p class="subtitle">Staff attendance management</p>
-        </div>
-
-        <div class="header-right">
-            <span id="current-date"></span>
-            <button class="refresh-btn" onclick="loadDashboard()">Refresh</button>
-        </div>
-    </header>
-
-
-    <!-- OVERVIEW -->
-
-    <section id="overview" class="page active">
-
-        <div class="cards">
-
-            <div class="card">
-                <p>Total Teachers</p>
-                <h2 id="total-staff">0</h2>
-            </div>
-
-            <div class="card">
-                <p>Active Teachers</p>
-                <h2 id="active-staff">0</h2>
-            </div>
-
-            <div class="card">
-                <p>Today's Check-ins</p>
-                <h2 id="today-in">0</h2>
-            </div>
-
-            <div class="card">
-                <p>Today's Check-outs</p>
-                <h2 id="today-out">0</h2>
-            </div>
-
-            <div class="card warning">
-                <p>Missing Check-outs</p>
-                <h2 id="missing-count">0</h2>
-            </div>
-
-        </div>
-
-        <div class="panel">
-            <div class="panel-heading">
-                <h2>Today's Attendance</h2>
-                <span id="attendance-date"></span>
-            </div>
-
-            <div class="table-container">
-                <table>
-                    <thead>
-                        <tr>
-                            <th>Staff ID</th>
-                            <th>Name</th>
-                            <th>Event</th>
-                            <th>Time</th>
-                            <th>Device</th>
-                        </tr>
-                    </thead>
-                    <tbody id="overview-table"></tbody>
-                </table>
-            </div>
-        </div>
-
-    </section>
-
-
-    <!-- STAFF -->
-
-    <section id="staff" class="page">
-
-        <div class="panel">
-
-            <h2>Add New Teacher</h2>
-
-            <form id="staff-form">
-
-                <input
-                    type="text"
-                    id="staff-id"
-                    placeholder="Staff ID (e.g. T004)"
-                    required
-                >
-
-                <input
-                    type="text"
-                    id="staff-name"
-                    placeholder="Teacher Name"
-                    required
-                >
-
-                <button type="submit">Add Teacher</button>
-
-            </form>
-
-            <p id="staff-message"></p>
-
-        </div>
-
-
-        <div class="panel">
-
-            <h2>Teacher Directory</h2>
-
-            <div class="table-container">
-                <table>
-                    <thead>
-                        <tr>
-                            <th>Staff ID</th>
-                            <th>Name</th>
-                            <th>Status</th>
-                            <th>Template ID</th>
-                            <th>Actions</th>
-                        </tr>
-                    </thead>
-
-                    <tbody id="staff-table"></tbody>
-
-                </table>
-            </div>
-
-        </div>
-
-    </section>
-
-
-    <!-- ATTENDANCE -->
-
-    <section id="attendance" class="page">
-
-        <div class="panel">
-
-            <div class="filter-row">
-
-                <div>
-                    <label>Select Date</label>
-                    <input type="date" id="attendance-filter">
-                </div>
-
-                <button onclick="loadAttendance()">Search</button>
-
-            </div>
-
-            <h2>Attendance Records</h2>
-
-            <div class="table-container">
-
-                <table>
-                    <thead>
-                        <tr>
-                            <th>Staff ID</th>
-                            <th>Name</th>
-                            <th>Event</th>
-                            <th>Timestamp</th>
-                            <th>Device</th>
-                            <th>Sync Status</th>
-                        </tr>
-                    </thead>
-
-                    <tbody id="attendance-table"></tbody>
-
-                </table>
-
-            </div>
-
-        </div>
-
-
-        <div class="panel">
-
-            <h2>Missing Check-outs</h2>
-
-            <div class="table-container">
-
-                <table>
-                    <thead>
-                        <tr>
-                            <th>Staff ID</th>
-                            <th>Name</th>
-                            <th>Last Event</th>
-                            <th>Timestamp</th>
-                        </tr>
-                    </thead>
-
-                    <tbody id="missing-table"></tbody>
-
-                </table>
-
-            </div>
-
-        </div>
-
-    </section>
-
-
-    <!-- REPORTS -->
-
-    <section id="reports" class="page">
-
-        <div class="panel">
-
-            <h2>Attendance Reports</h2>
-
-            <div class="filter-row">
-
-                <div>
-                    <label>Start Date</label>
-                    <input type="date" id="report-start">
-                </div>
-
-                <div>
-                    <label>End Date</label>
-                    <input type="date" id="report-end">
-                </div>
-
-                <div>
-                    <label>Staff ID (Optional)</label>
-                    <input type="text" id="report-staff">
-                </div>
-
-            </div>
-
-            <button onclick="downloadReport()">Download CSV</button>
-
-        </div>
-
-    </section>
-
-
-    <!-- SYSTEM -->
-
-    <section id="system" class="page">
-
-        <div class="panel">
-
-            <h2>System Health</h2>
-
-            <div class="system-row">
-                <span>Backend API</span>
-                <strong id="backend-status">Checking...</strong>
-            </div>
-
-            <div class="system-row">
-                <span>Database</span>
-                <strong id="database-status">Checking...</strong>
-            </div>
-
-            <div class="system-row">
-                <span>Total Staff Records</span>
-                <strong id="system-staff">0</strong>
-            </div>
-
-            <div class="system-row">
-                <span>Total Attendance Events</span>
-                <strong id="system-events">0</strong>
-            </div>
-
-        </div>
-
-    </section>
-
-</main>
-
-
-<div id="toast"></div>
+<div id="toast" class="toast"></div>
 
 <script src="/dashboard/app.js"></script>
 
