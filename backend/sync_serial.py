@@ -1,17 +1,71 @@
 import json
 import time
-import serial
 import urllib.request
 import urllib.error
+
+import serial
+from serial.tools import list_ports
+
 
 # ==========================================
 # CONFIGURATION
 # ==========================================
 
-PORT = "COM6"
 BAUD = 115200
-
 API = "http://127.0.0.1:5000/api/events/import"
+
+KNOWN_PORT = "COM6"
+PORT_TIMEOUT = 1
+SYNC_TIMEOUT = 45
+DETECTION_TIMEOUT = 10
+
+
+# ==========================================
+# PORT DETECTION
+# ==========================================
+
+def find_serial_ports():
+
+    ports = list(list_ports.comports())
+
+    if not ports:
+        return []
+
+    candidates = []
+
+    # Prefer the previously working port.
+    for port in ports:
+        if port.device.upper() == KNOWN_PORT:
+            candidates.append(port.device)
+
+    # Add likely ESP32 USB serial devices.
+    for port in ports:
+
+        description = (
+            (port.description or "") +
+            " " +
+            (port.manufacturer or "")
+        ).lower()
+
+        if any(keyword in description for keyword in [
+            "cp210",
+            "silicon labs",
+            "ch340",
+            "ch341",
+            "usb serial",
+            "usb uart",
+            "uart"
+        ]):
+
+            if port.device not in candidates:
+                candidates.append(port.device)
+
+    # If only one port exists, try it.
+    if len(ports) == 1:
+        if ports[0].device not in candidates:
+            candidates.append(ports[0].device)
+
+    return candidates
 
 
 # ==========================================
@@ -24,50 +78,110 @@ def send_events(events):
         "events": events
     }).encode("utf-8")
 
-    req = urllib.request.Request(
+    request = urllib.request.Request(
         API,
         data=payload,
-        headers={"Content-Type": "application/json"},
+        headers={
+            "Content-Type": "application/json"
+        },
         method="POST"
     )
 
     try:
-        with urllib.request.urlopen(req, timeout=15) as response:
-            result = json.loads(response.read().decode())
 
-        print("\nDATABASE RESULT")
+        try:
+            response = urllib.request.urlopen(
+                request,
+                timeout=30
+            )
+
+        except urllib.error.HTTPError as error:
+            # HTTP 207 is a valid partial-import response.
+            response = error
+
+        with response:
+
+            status_code = response.status
+
+            raw_result = response.read().decode(
+                "utf-8",
+                errors="replace"
+            )
+
+            try:
+                result = json.loads(raw_result)
+            except json.JSONDecodeError:
+                print("\nDATABASE ERROR: Invalid server response.")
+                print(raw_result)
+                return None
+
+        print("\n================================")
+        print("DATABASE IMPORT RESULT")
+        print("================================")
+
+        print("HTTP Status:", status_code)
+
         print(json.dumps(result, indent=4))
 
-        if result.get("rejected"):
+        imported = result.get("imported", 0)
+        duplicates = result.get("duplicates", 0)
+        rejected = result.get("rejected", [])
+
+        print("\nIMPORT SUMMARY")
+        print("Records received:", len(events))
+        print("Imported:", imported)
+        print("Duplicates:", duplicates)
+
+        if isinstance(rejected, list):
+            print("Rejected:", len(rejected))
+        else:
+            print("Rejected:", rejected)
+
+        if status_code not in (200, 207):
+            print("\nDATABASE IMPORT FAILED.")
+            return None
+
+        if result.get("success") is False:
+            print("\nDATABASE REPORTED FAILURE.")
+            return None
+
+        if rejected:
             print("\nWARNING: Some records were rejected.")
 
         return result
 
+    except urllib.error.URLError as error:
+
+        print("\nDATABASE CONNECTION FAILED:", error)
+        print("Make sure STAFF_TRACK Flask server is running.")
+
+        return None
+
     except Exception as error:
-        print("DATABASE CONNECTION FAILED:", error)
+
+        print("\nDATABASE ERROR:", error)
         return None
 
 
 # ==========================================
-# ESP32 COMMUNICATION
+# ESP32 SYNCHRONIZATION
 # ==========================================
 
-def synchronize():
+def read_sync_from_port(port):
 
     events = []
 
-    print("STAFFPULSE USB SYNCHRONIZATION")
-    print("Connecting to", PORT)
+    print("\nTrying:", port)
 
     try:
 
         with serial.Serial(
-            PORT,
+            port,
             BAUD,
-            timeout=1
+            timeout=PORT_TIMEOUT
         ) as esp:
 
-            # ESP32 may restart when USB serial opens.
+            # ESP32 may restart when USB opens.
             time.sleep(3)
 
             esp.reset_input_buffer()
@@ -78,7 +192,7 @@ def synchronize():
             started = False
             completed = False
 
-            deadline = time.time() + 45
+            deadline = time.time() + SYNC_TIMEOUT
 
             while time.time() < deadline:
 
@@ -91,18 +205,23 @@ def synchronize():
                     continue
 
                 if line == "SYNC_BEGIN":
+
                     started = True
+
                     print("\nSYNC STARTED")
                     continue
 
-                if line == "SYNC_END":
+                if line == "SYNC_END" and started:
+
                     completed = True
+
                     print("SYNC COMPLETED")
                     break
 
                 if started and line.startswith("EVENT:"):
 
                     try:
+
                         event = json.loads(line[6:])
 
                         required = [
@@ -113,8 +232,12 @@ def synchronize():
                             "device_id"
                         ]
 
-                        if any(not event.get(k) for k in required):
-                            print("Invalid event skipped")
+                        if any(
+                            not event.get(key)
+                            for key in required
+                        ):
+
+                            print("Invalid event skipped.")
                             continue
 
                         events.append(event)
@@ -126,32 +249,86 @@ def synchronize():
                         )
 
                     except json.JSONDecodeError:
-                        print("Invalid JSON skipped")
+
+                        print("Invalid event JSON skipped.")
+
+            if not started:
+                print("ESP32 did not respond to SYNC.")
+                return None
 
             if not completed:
-                print("\nSYNC FAILED: END MARKER NOT RECEIVED")
-                print("Nothing was imported.")
-                return
+                print("\nSYNC FAILED: END MARKER NOT RECEIVED.")
+                return None
 
-        if not events:
-            print("\nNo attendance records found.")
-            return
-
-        print("\nRecords received:", len(events))
-
-        result = send_events(events)
-
-        if result and result.get("success"):
-            print("\nSYNCHRONIZATION FINISHED")
+            return events
 
     except serial.SerialException as error:
 
-        print("\nUSB ERROR:", error)
-        print("Check COM port and close Arduino Serial Monitor.")
+        print("USB ERROR:", error)
+        return None
 
     except Exception as error:
 
-        print("\nERROR:", error)
+        print("SERIAL ERROR:", error)
+        return None
+
+
+# ==========================================
+# MAIN SYNCHRONIZATION
+# ==========================================
+
+def synchronize():
+
+    print("========================================")
+    print("       STAFF_TRACK USB SYNCHRONIZATION")
+    print("========================================")
+
+    ports = find_serial_ports()
+
+    if not ports:
+
+        print("\nNo serial ports detected.")
+        print("Connect the ESP32 using its USB cable.")
+        return
+
+    print("\nDetected serial ports:", ", ".join(ports))
+
+    events = None
+
+    for port in ports:
+
+        events = read_sync_from_port(port)
+
+        if events is not None:
+            break
+
+    if events is None:
+
+        print("\nSYNCHRONIZATION FAILED.")
+        print("Check the ESP32 connection and close Arduino Serial Monitor.")
+        return
+
+    if not events:
+
+        print("\nNo attendance records found on the kiosk.")
+        return
+
+    print("\nRecords received:", len(events))
+
+    result = send_events(events)
+
+    if result is None:
+
+        print("\nIMPORT NOT CONFIRMED.")
+        print("The records remain on the ESP32 SD card.")
+        return
+
+    print("\n========================================")
+    print("       SYNCHRONIZATION FINISHED")
+    print("========================================")
+
+    print("The kiosk SD records have NOT been deleted.")
+    print("You can safely run synchronization again.")
 
 
 # ==========================================

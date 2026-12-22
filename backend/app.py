@@ -1,28 +1,197 @@
-import sqlite3
+
 import csv
 import io
+import sqlite3
 import subprocess
 import sys
 import threading
 
+from datetime import date, datetime, timedelta
 from pathlib import Path
-from datetime import date
 
-from flask import (
-    Flask,
-    jsonify,
-    request,
-    Response,
-    send_from_directory
+from flask import Flask, jsonify, request, Response, send_from_directory
+
+from database import (
+    get_connection,
+    initialize_database,
+    check_database
 )
-
-from database import get_connection
-
 
 app = Flask(__name__)
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DASHBOARD_FOLDER = PROJECT_ROOT / "dashboard"
+
+sync_lock = threading.Lock()
+
+
+# ==========================================
+# COMMON HELPERS
+# ==========================================
+
+def error(message, status=400):
+    return jsonify({"success": False, "error": message}), status
+
+
+def parse_timestamp(value):
+    if not isinstance(value, str):
+        return None
+
+    try:
+        parsed = datetime.fromisoformat(value.strip())
+
+        if parsed.tzinfo is None:
+            return None
+
+        return parsed
+
+    except ValueError:
+        return None
+
+
+def valid_date(value):
+    try:
+        date.fromisoformat(value)
+        return True
+    except (ValueError, TypeError):
+        return False
+
+
+def get_all_events(cursor):
+    cursor.execute("""
+        SELECT
+            e.id, e.event_id, e.sequence_no, e.staff_id,
+            s.name, e.event_type, e.timestamp_local,
+            e.device_id, e.sync_status
+        FROM attendance_events e
+        JOIN staff s ON s.staff_id = e.staff_id
+        ORDER BY e.timestamp_local, e.id
+    """)
+    return cursor.fetchall()
+
+
+def build_sessions(events):
+    sessions = []
+    states = {}
+
+    for event in events:
+        staff_id = event["staff_id"]
+        event_time = parse_timestamp(event["timestamp_local"])
+
+        if event_time is None:
+            continue
+
+        state = states.setdefault(staff_id, None)
+
+        if event["event_type"] == "IN":
+
+            # An old open session is treated as missed checkout
+            # after 16 hours. No artificial OUT is created.
+            if state is not None:
+                elapsed = event_time - state["in_datetime"]
+
+                if elapsed <= timedelta(hours=16):
+                    continue
+
+                state["status"] = "Missed OUT"
+                sessions.append(state)
+
+            states[staff_id] = {
+                "staff_id": staff_id,
+                "name": event["name"],
+                "in_time": event["timestamp_local"],
+                "out_time": None,
+                "in_datetime": event_time,
+                "out_datetime": None,
+                "status": "Inside",
+                "worked_minutes": 0
+            }
+
+        elif event["event_type"] == "OUT":
+
+            if state is None:
+                continue
+
+            elapsed = event_time - state["in_datetime"]
+
+            if elapsed.total_seconds() < 0:
+                continue
+
+            state["out_time"] = event["timestamp_local"]
+            state["out_datetime"] = event_time
+            state["worked_minutes"] = int(
+                elapsed.total_seconds() // 60
+            )
+            state["status"] = "Completed"
+
+            sessions.append(state)
+            states[staff_id] = None
+
+    for state in states.values():
+        if state is not None:
+            sessions.append(state)
+
+    return sessions
+
+
+def daily_records(cursor, selected_date):
+    events = get_all_events(cursor)
+    sessions = build_sessions(events)
+
+    records = {}
+
+    for session in sessions:
+        session_date = session["in_time"][:10]
+
+        if session_date != selected_date:
+            continue
+
+        staff_id = session["staff_id"]
+
+        if staff_id not in records:
+            records[staff_id] = {
+                "staff_id": staff_id,
+                "name": session["name"],
+                "in_time": session["in_time"],
+                "out_time": session["out_time"],
+                "last_event": (
+                    "IN" if session["status"] != "Completed" else "OUT"
+                ),
+                "event_count": 0,
+                "sessions": [],
+                "worked_minutes": 0,
+                "status": session["status"]
+            }
+
+        record = records[staff_id]
+
+        record["sessions"].append({
+            "in_time": session["in_time"],
+            "out_time": session["out_time"],
+            "status": session["status"],
+            "worked_minutes": session["worked_minutes"]
+        })
+
+        record["worked_minutes"] += session["worked_minutes"]
+
+        if session["status"] != "Completed":
+            record["status"] = session["status"]
+            record["last_event"] = "IN"
+            record["out_time"] = None
+        else:
+            record["last_event"] = "OUT"
+            record["out_time"] = session["out_time"]
+
+        record["event_count"] += 2 if session["out_time"] else 1
+
+    return sorted(records.values(), key=lambda item: item["staff_id"])
+
+
+def missing_records(cursor, selected_date):
+    return [
+        record for record in daily_records(cursor, selected_date)
+        if record["status"] in ("Inside", "Missed OUT")
+    ]
 
 
 # ==========================================
@@ -32,7 +201,7 @@ DASHBOARD_FOLDER = PROJECT_ROOT / "dashboard"
 @app.route("/")
 def home():
     return jsonify({
-        "message": "STAFF-TRACK API IS RUNNING",
+        "message": "STAFF_TRACK API IS RUNNING",
         "dashboard": "/dashboard"
     })
 
@@ -48,52 +217,66 @@ def dashboard_files(filename):
 
 
 # ==========================================
-# HEALTH CHECK
+# HEALTH
 # ==========================================
 
 @app.route("/api/health")
-def health_check():
+def health():
     return jsonify({
         "status": "OK",
-        "message": "Staff-Track backend is working"
+        "message": "STAFF_TRACK backend is working"
     })
 
 
 # ==========================================
-# ADD TEACHER
+# STAFF MANAGEMENT
 # ==========================================
+
+@app.route("/api/staff", methods=["GET"])
+def get_staff():
+    connection = get_connection()
+
+    try:
+        rows = connection.execute("""
+            SELECT staff_id, name, active, template_id, created_at
+            FROM staff
+            ORDER BY created_at DESC
+        """).fetchall()
+
+        staff = [dict(row) for row in rows]
+
+        return jsonify({
+            "staff": staff,
+            "total": len(staff)
+        })
+
+    finally:
+        connection.close()
+
 
 @app.route("/api/staff", methods=["POST"])
 def add_staff():
-
-    data = request.get_json(silent=True)
-
-    if not data:
-        return jsonify({"error": "JSON data required"}), 400
+    data = request.get_json(silent=True) or {}
 
     staff_id = data.get("staff_id")
     name = data.get("name")
 
     if not isinstance(staff_id, str) or not isinstance(name, str):
-        return jsonify({
-            "error": "staff_id and name must be strings"
-        }), 400
+        return error("Staff ID and name must be text.")
 
     staff_id = staff_id.strip()
     name = name.strip()
 
     if not staff_id or not name:
-        return jsonify({
-            "error": "staff_id and name are required"
-        }), 400
+        return error("Staff ID and name are required.")
 
-    connection = None
+    if len(staff_id) > 40 or len(name) > 100:
+        return error("Staff ID or name is too long.")
+
+    connection = get_connection()
 
     try:
-        connection = get_connection()
-        cursor = connection.cursor()
-
-        cursor.execute("""
+        connection.execute("""
             INSERT INTO staff (staff_id, name)
             VALUES (?, ?)
         """, (staff_id, name))
@@ -101,337 +284,142 @@ def add_staff():
         connection.commit()
 
         return jsonify({
+            "success": True,
             "message": "Teacher added successfully",
             "staff_id": staff_id,
             "name": name
         }), 201
 
     except sqlite3.IntegrityError:
-        return jsonify({
-            "error": "Staff ID already exists"
-        }), 409
-
-    except Exception as error:
-        return jsonify({"error": str(error)}), 500
+        return error("Staff ID already exists.", 409)
 
     finally:
-        if connection:
-            connection.close()
+        connection.close()
 
 
-# ==========================================
-# GET TEACHERS
-# ==========================================
+@app.route("/api/staff/<path:staff_id>", methods=["PUT"])
+def edit_staff(staff_id):
+    data = request.get_json(silent=True) or {}
+    name = data.get("name")
 
-@app.route("/api/staff")
-def get_staff():
+    if not isinstance(name, str) or not name.strip():
+        return error("A valid teacher name is required.")
 
-    connection = None
+    name = name.strip()
 
-    try:
-        connection = get_connection()
-        cursor = connection.cursor()
+    if len(name) > 100:
+        return error("Teacher name is too long.")
 
-        cursor.execute("""
-            SELECT staff_id, name, active, template_id, created_at
-            FROM staff
-            ORDER BY created_at DESC
-        """)
-
-        staff = [dict(row) for row in cursor.fetchall()]
-
-        return jsonify({
-            "staff": staff,
-            "total": len(staff)
-        })
-
-    except Exception as error:
-        return jsonify({"error": str(error)}), 500
-
-    finally:
-        if connection:
-            connection.close()
-
-
-# ==========================================
-# DEACTIVATE TEACHER
-# ==========================================
-
-@app.route("/api/staff/<staff_id>/deactivate", methods=["PUT"])
-def deactivate_staff(staff_id):
-
-    connection = None
+    connection = get_connection()
 
     try:
-        connection = get_connection()
-        cursor = connection.cursor()
-
-        cursor.execute("""
-            SELECT staff_id, active
-            FROM staff
-            WHERE staff_id = ?
-        """, (staff_id,))
-
-        staff = cursor.fetchone()
-
-        if not staff:
-            return jsonify({"error": "Teacher not found"}), 404
-
-        if staff["active"] == 0:
-            return jsonify({
-                "error": "Teacher is already inactive"
-            }), 409
-
-        cursor.execute("""
+        cursor = connection.execute("""
             UPDATE staff
-            SET active = 0, template_id = NULL
+            SET name = ?
             WHERE staff_id = ?
-        """, (staff_id,))
+        """, (name, staff_id))
+
+        if cursor.rowcount == 0:
+            return error("Teacher not found.", 404)
 
         connection.commit()
 
         return jsonify({
-            "message": "Teacher deactivated successfully",
-            "staff_id": staff_id,
-            "active": 0
+            "success": True,
+            "message": "Teacher updated successfully"
         })
 
-    except Exception as error:
-        return jsonify({"error": str(error)}), 500
+    finally:
+        connection.close()
+
+
+@app.route("/api/staff/<path:staff_id>/deactivate", methods=["PUT"])
+def deactivate_staff(staff_id):
+    connection = get_connection()
+
+    try:
+        cursor = connection.execute("""
+            UPDATE staff
+            SET active = 0, template_id = NULL
+            WHERE staff_id = ? AND active = 1
+        """, (staff_id,))
+
+        if cursor.rowcount == 0:
+            return error("Teacher not found or already inactive.", 404)
+
+        connection.commit()
+
+        return jsonify({
+            "success": True,
+            "message": "Teacher deactivated successfully"
+        })
 
     finally:
-        if connection:
-            connection.close()
+        connection.close()
 
 
-# ==========================================
-# ASSIGN FINGERPRINT TEMPLATE
-# ==========================================
+@app.route("/api/staff/<path:staff_id>/reactivate", methods=["PUT"])
+def reactivate_staff(staff_id):
+    connection = get_connection()
 
-@app.route("/api/staff/<staff_id>/template", methods=["PUT"])
+    try:
+        cursor = connection.execute("""
+            UPDATE staff
+            SET active = 1
+            WHERE staff_id = ? AND active = 0
+        """, (staff_id,))
+
+        if cursor.rowcount == 0:
+            return error("Teacher not found or already active.", 404)
+
+        connection.commit()
+
+        return jsonify({
+            "success": True,
+            "message": "Teacher reactivated successfully"
+        })
+
+    finally:
+        connection.close()
+
+
+@app.route("/api/staff/<path:staff_id>/template", methods=["PUT"])
 def assign_template(staff_id):
-
-    data = request.get_json(silent=True)
-
-    if not data:
-        return jsonify({"error": "JSON data required"}), 400
-
+    data = request.get_json(silent=True) or {}
     template_id = data.get("template_id")
 
     if (
         isinstance(template_id, bool)
         or not isinstance(template_id, int)
-        or template_id < 0
+        or template_id < 1
     ):
-        return jsonify({
-            "error": "template_id must be a non-negative integer"
-        }), 400
+        return error("Template ID must be a positive integer.")
 
-    connection = None
+    connection = get_connection()
 
     try:
-        connection = get_connection()
-        cursor = connection.cursor()
-
-        cursor.execute("""
-            SELECT staff_id, active
-            FROM staff
-            WHERE staff_id = ?
-        """, (staff_id,))
-
-        staff = cursor.fetchone()
-
-        if not staff:
-            return jsonify({"error": "Teacher not found"}), 404
-
-        if staff["active"] == 0:
-            return jsonify({
-                "error": "Cannot assign template to an inactive teacher"
-            }), 409
-
-        cursor.execute("""
+        cursor = connection.execute("""
             UPDATE staff
             SET template_id = ?
-            WHERE staff_id = ?
+            WHERE staff_id = ? AND active = 1
         """, (template_id, staff_id))
+
+        if cursor.rowcount == 0:
+            return error("Active teacher not found.", 404)
 
         connection.commit()
 
         return jsonify({
-            "message": "Fingerprint template assigned successfully",
-            "staff_id": staff_id,
+            "success": True,
+            "message": "Template assigned successfully",
             "template_id": template_id
         })
 
     except sqlite3.IntegrityError:
-        return jsonify({
-            "error": "This template ID is already assigned to another teacher"
-        }), 409
-
-    except Exception as error:
-        return jsonify({"error": str(error)}), 500
+        return error("Template ID is already assigned.", 409)
 
     finally:
-        if connection:
-            connection.close()
-
-
-
-# ==========================================
-# DAILY ATTENDANCE HELPER
-# ==========================================
-
-def get_daily_attendance(cursor, selected_date):
-
-    cursor.execute("""
-        SELECT
-            e.id,
-            e.event_id,
-            e.sequence_no,
-            e.staff_id,
-            s.name,
-            e.event_type,
-            e.timestamp_local,
-            e.device_id,
-            e.sync_status
-        FROM attendance_events e
-        JOIN staff s ON s.staff_id = e.staff_id
-        WHERE substr(e.timestamp_local, 1, 10) = ?
-        ORDER BY e.timestamp_local ASC, e.id ASC
-    """, (selected_date,))
-
-    events = cursor.fetchall()
-
-    grouped = {}
-
-    for event in events:
-
-        staff_id = event["staff_id"]
-
-        if staff_id not in grouped:
-            grouped[staff_id] = {
-                "staff_id": staff_id,
-                "name": event["name"],
-                "in_time": None,
-                "out_time": None,
-                "last_event": None,
-                "event_count": 0
-            }
-
-        record = grouped[staff_id]
-
-        record["event_count"] += 1
-        record["last_event"] = event["event_type"]
-
-        if event["event_type"] == "IN":
-            if record["in_time"] is None:
-                record["in_time"] = event["timestamp_local"]
-
-        elif event["event_type"] == "OUT":
-            record["out_time"] = event["timestamp_local"]
-
-    attendance = []
-
-    for record in grouped.values():
-
-        if record["in_time"] is None:
-            record["status"] = "Missing IN"
-
-        elif record["last_event"] == "IN":
-            record["status"] = "Missing OUT"
-
-        else:
-            record["status"] = "Completed"
-
-        attendance.append(record)
-
-    attendance.sort(
-        key=lambda item: item["staff_id"]
-    )
-
-    return attendance
-
-
-def get_missing_checkouts(cursor, selected_date):
-
-    attendance = get_daily_attendance(
-        cursor,
-        selected_date
-    )
-
-    return [
-        record
-        for record in attendance
-        if record["status"] == "Missing OUT"
-    ]
-
-
-# ==========================================
-# DASHBOARD SUMMARY
-# ==========================================
-
-@app.route("/api/dashboard/summary")
-def dashboard_summary():
-
-    connection = None
-
-    try:
-        connection = get_connection()
-        cursor = connection.cursor()
-
-        today = date.today().isoformat()
-
-        cursor.execute("""
-            SELECT COUNT(*) AS total
-            FROM staff
-            WHERE active = 1
-        """)
-
-        active_staff = cursor.fetchone()["total"]
-
-        cursor.execute("""
-            SELECT COUNT(*) AS total
-            FROM staff
-        """)
-
-        total_staff = cursor.fetchone()["total"]
-
-        cursor.execute("""
-            SELECT COUNT(DISTINCT staff_id) AS total
-            FROM attendance_events
-            WHERE substr(timestamp_local, 1, 10) = ?
-            AND event_type = 'IN'
-        """, (today,))
-
-        today_in = cursor.fetchone()["total"]
-
-        cursor.execute("""
-            SELECT COUNT(DISTINCT staff_id) AS total
-            FROM attendance_events
-            WHERE substr(timestamp_local, 1, 10) = ?
-            AND event_type = 'OUT'
-        """, (today,))
-
-        today_out = cursor.fetchone()["total"]
-
-        missing = get_missing_checkouts(cursor, today)
-
-        return jsonify({
-            "date": today,
-            "total_staff": total_staff,
-            "active_staff": active_staff,
-            "today_in": today_in,
-            "today_out": today_out,
-            "missing_checkouts": len(missing)
-        })
-
-    except Exception as error:
-        return jsonify({"error": str(error)}), 500
-
-    finally:
-        if connection:
-            connection.close()
-
+        connection.close()
 
 
 # ==========================================
@@ -440,63 +428,126 @@ def dashboard_summary():
 
 @app.route("/api/attendance/daily")
 def daily_attendance():
-
     selected_date = request.args.get(
         "date", date.today().isoformat()
     )
 
-    connection = None
+    if not valid_date(selected_date):
+        return error("Invalid date.")
+
+    connection = get_connection()
 
     try:
-        connection = get_connection()
-        cursor = connection.cursor()
-
-        attendance = get_daily_attendance(
-            cursor,
-            selected_date
-        )
+        records = daily_records(connection.cursor(), selected_date)
 
         return jsonify({
             "date": selected_date,
-            "total_records": len(attendance),
-            "attendance": attendance
+            "total_records": len(records),
+            "attendance": records
         })
 
-    except Exception as error:
-        return jsonify({"error": str(error)}), 500
+    finally:
+        connection.close()
+
+
+@app.route("/api/attendance/missing-checkouts")
+def missing_checkouts():
+    selected_date = request.args.get(
+        "date", date.today().isoformat()
+    )
+
+    if not valid_date(selected_date):
+        return error("Invalid date.")
+
+    connection = get_connection()
+
+    try:
+        records = missing_records(connection.cursor(), selected_date)
+
+        return jsonify({
+            "date": selected_date,
+            "total": len(records),
+            "missing_checkouts": records
+        })
 
     finally:
-        if connection:
-            connection.close()
+        connection.close()
 
 
 # ==========================================
-# HISTORICAL ATTENDANCE
+# DASHBOARD SUMMARY
+# ==========================================
+
+@app.route("/api/dashboard/summary")
+def dashboard_summary():
+    connection = get_connection()
+
+    try:
+        cursor = connection.cursor()
+        today = date.today().isoformat()
+
+        active = cursor.execute("""
+            SELECT COUNT(*) FROM staff WHERE active = 1
+        """).fetchone()[0]
+
+        total = cursor.execute("""
+            SELECT COUNT(*) FROM staff
+        """).fetchone()[0]
+
+        records = daily_records(cursor, today)
+
+        checked_in = sum(
+            1 for item in records
+            if item["status"] in ("Inside", "Missed OUT")
+        )
+
+        checked_out = sum(
+            1 for item in records
+            if item["status"] == "Completed"
+        )
+
+        missing = missing_records(cursor, today)
+
+        return jsonify({
+            "date": today,
+            "total_staff": total,
+            "active_staff": active,
+            "today_in": checked_in,
+            "today_out": checked_out,
+            "missing_checkouts": len(missing)
+        })
+
+    finally:
+        connection.close()
+
+
+# ==========================================
+# ATTENDANCE HISTORY
 # ==========================================
 
 @app.route("/api/attendance/history")
 def attendance_history():
-
     start_date = request.args.get("start_date")
     end_date = request.args.get("end_date")
     staff_id = request.args.get("staff_id")
 
-    connection = None
+    if start_date and not valid_date(start_date):
+        return error("Invalid start date.")
+
+    if end_date and not valid_date(end_date):
+        return error("Invalid end date.")
+
+    if start_date and end_date and start_date > end_date:
+        return error("Start date cannot be after end date.")
+
+    connection = get_connection()
 
     try:
-        connection = get_connection()
-        cursor = connection.cursor()
-
         query = """
             SELECT
-                e.id,
-                e.event_id,
-                e.staff_id,
-                s.name,
-                e.event_type,
-                e.timestamp_local,
-                e.device_id,
-                e.sync_status
+                e.id, e.event_id, e.staff_id, s.name,
+                e.event_type, e.timestamp_local,
+                e.device_id, e.sync_status
             FROM attendance_events e
             JOIN staff s ON s.staff_id = e.staff_id
             WHERE 1=1
@@ -518,87 +569,40 @@ def attendance_history():
 
         query += " ORDER BY e.timestamp_local DESC, e.id DESC"
 
-        cursor.execute(query, params)
-
-        events = [dict(row) for row in cursor.fetchall()]
+        rows = connection.execute(query, params).fetchall()
 
         return jsonify({
-            "total_events": len(events),
-            "attendance": events
+            "total_events": len(rows),
+            "attendance": [dict(row) for row in rows]
         })
 
-    except Exception as error:
-        return jsonify({"error": str(error)}), 500
-
     finally:
-        if connection:
-            connection.close()
-
-
-
-# ==========================================
-# MISSING CHECKOUTS API
-# ==========================================
-
-@app.route("/api/attendance/missing-checkouts")
-def missing_checkouts():
-
-    selected_date = request.args.get(
-        "date", date.today().isoformat()
-    )
-
-    connection = None
-
-    try:
-        connection = get_connection()
-        cursor = connection.cursor()
-
-        missing = get_missing_checkouts(
-            cursor,
-            selected_date
-        )
-
-        return jsonify({
-            "date": selected_date,
-            "total": len(missing),
-            "missing_checkouts": missing
-        })
-
-    except Exception as error:
-        return jsonify({"error": str(error)}), 500
-
-    finally:
-        if connection:
-            connection.close()
-
+        connection.close()
 
 
 # ==========================================
-# CSV EXPORT
+# CSV REPORT
 # ==========================================
 
 @app.route("/api/reports/attendance.csv")
 def export_attendance():
-
     start_date = request.args.get("start_date")
     end_date = request.args.get("end_date")
     staff_id = request.args.get("staff_id")
 
-    connection = None
+    if start_date and not valid_date(start_date):
+        return error("Invalid start date.")
+
+    if end_date and not valid_date(end_date):
+        return error("Invalid end date.")
+
+    connection = get_connection()
 
     try:
-        connection = get_connection()
-        cursor = connection.cursor()
-
         query = """
-            SELECT
-                e.event_id,
-                e.staff_id,
-                s.name,
-                e.event_type,
-                e.timestamp_local,
-                e.device_id,
-                e.sync_status
+            SELECT e.event_id, e.staff_id, s.name,
+                   e.event_type, e.timestamp_local,
+                   e.device_id, e.sync_status
             FROM attendance_events e
             JOIN staff s ON s.staff_id = e.staff_id
             WHERE 1=1
@@ -618,41 +622,40 @@ def export_attendance():
             query += " AND e.staff_id = ?"
             params.append(staff_id)
 
-        query += " ORDER BY e.timestamp_local DESC"
+        query += " ORDER BY e.timestamp_local"
 
-        cursor.execute(query, params)
+        rows = connection.execute(query, params).fetchall()
 
         output = io.StringIO()
         writer = csv.writer(output)
 
         writer.writerow([
-            "Event ID",
-            "Staff ID",
-            "Teacher Name",
-            "Event Type",
-            "Timestamp",
-            "Device ID",
-            "Sync Status"
+            "Event ID", "Staff ID", "Teacher Name",
+            "Event Type", "Timestamp", "Device ID", "Sync Status"
         ])
 
-        for row in cursor.fetchall():
-            writer.writerow(list(row))
+        for row in rows:
+            safe_row = list(row)
+
+            # Prevent spreadsheet formula execution.
+            safe_row[2] = str(safe_row[2])
+
+            if safe_row[2].startswith(("=", "+", "-", "@")):
+                safe_row[2] = "'" + safe_row[2]
+
+            writer.writerow(safe_row)
 
         return Response(
             "\ufeff" + output.getvalue(),
             mimetype="text/csv",
             headers={
                 "Content-Disposition":
-                "attachment; filename=staffpulse_attendance.csv"
+                "attachment; filename=stafftrack_attendance.csv"
             }
         )
 
-    except Exception as error:
-        return jsonify({"error": str(error)}), 500
-
     finally:
-        if connection:
-            connection.close()
+        connection.close()
 
 
 # ==========================================
@@ -660,187 +663,227 @@ def export_attendance():
 # ==========================================
 
 @app.route("/api/database")
-def database_check():
-
-    connection = None
+def database_status():
+    connection = get_connection()
 
     try:
-        connection = get_connection()
-        cursor = connection.cursor()
+        staff_count = connection.execute(
+            "SELECT COUNT(*) FROM staff"
+        ).fetchone()[0]
 
-        cursor.execute("SELECT COUNT(*) FROM staff")
-        staff_count = cursor.fetchone()[0]
-
-        cursor.execute("SELECT COUNT(*) FROM attendance_events")
-        attendance_count = cursor.fetchone()[0]
+        event_count = connection.execute(
+            "SELECT COUNT(*) FROM attendance_events"
+        ).fetchone()[0]
 
         return jsonify({
             "database": "CONNECTED",
+            "integrity": check_database(),
             "staff_count": staff_count,
-            "attendance_count": attendance_count
+            "attendance_count": event_count
         })
 
-    except Exception as error:
-        return jsonify({
-            "database": "ERROR",
-            "message": str(error)
-        }), 500
-
     finally:
-        if connection:
-            connection.close()
+        connection.close()
 
 
 # ==========================================
-# ESP32 ATTENDANCE IMPORT
+# ESP32 EVENT IMPORT
 # ==========================================
 
 @app.route("/api/events/import", methods=["POST"])
 def import_events():
-
     data = request.get_json(silent=True) or {}
-    events = data.get("events", [])
+    events = data.get("events")
 
     if not isinstance(events, list) or not events:
-        return jsonify({
-            "success": False,
-            "error": "No events received"
-        }), 400
+        return error("A non-empty events list is required.")
 
-    connection = None
+    if len(events) > 10000:
+        return error("Too many events in one request.", 413)
+
+    connection = get_connection()
 
     imported = 0
     duplicates = 0
     rejected = []
 
     try:
-        connection = get_connection()
         cursor = connection.cursor()
 
         for event in events:
 
             if not isinstance(event, dict):
-                rejected.append({
-                    "reason": "Invalid event"
-                })
+                rejected.append({"reason": "Invalid event object"})
                 continue
 
-            required = [
-                "event_id",
-                "staff_id",
-                "event_type",
-                "timestamp_local",
-                "device_id"
-            ]
+            required = (
+                "event_id", "staff_id", "event_type",
+                "timestamp_local", "device_id"
+            )
 
             if any(
                 not isinstance(event.get(key), str)
-                or not event.get(key).strip()
+                or not event[key].strip()
                 for key in required
             ):
                 rejected.append({
                     "event_id": event.get("event_id"),
-                    "reason": "Missing or invalid required fields"
+                    "reason": "Missing required fields"
                 })
                 continue
 
-            if event["event_type"] not in ("IN", "OUT"):
+            event_id = event["event_id"].strip()
+            staff_id = event["staff_id"].strip()
+            event_type = event["event_type"].strip().upper()
+            device_id = event["device_id"].strip()
+            timestamp = event["timestamp_local"].strip()
+
+            if len(event_id) > 120 or len(staff_id) > 40:
                 rejected.append({
-                    "event_id": event["event_id"],
+                    "event_id": event_id,
+                    "reason": "Identifier too long"
+                })
+                continue
+
+            if event_type not in ("IN", "OUT"):
+                rejected.append({
+                    "event_id": event_id,
                     "reason": "Invalid event type"
                 })
                 continue
 
-            sequence_no = event.get("sequence_no")
+            event_time = parse_timestamp(timestamp)
 
-            if sequence_no is not None and (
-                isinstance(sequence_no, bool)
-                or not isinstance(sequence_no, int)
-                or sequence_no < 0
+            if event_time is None:
+                rejected.append({
+                    "event_id": event_id,
+                    "reason": "Invalid timestamp or missing timezone"
+                })
+                continue
+
+            sequence = event.get("sequence_no")
+
+            if sequence is not None and (
+                isinstance(sequence, bool)
+                or not isinstance(sequence, int)
+                or sequence < 0
             ):
                 rejected.append({
-                    "event_id": event["event_id"],
+                    "event_id": event_id,
                     "reason": "Invalid sequence number"
                 })
                 continue
 
-            cursor.execute("""
-                SELECT 1
-                FROM attendance_events
-                WHERE event_id = ?
-            """, (event["event_id"],))
+            existing = cursor.execute("""
+                SELECT 1 FROM attendance_events WHERE event_id = ?
+            """, (event_id,)).fetchone()
 
-            if cursor.fetchone():
+            if existing:
                 duplicates += 1
+                continue
+
+            teacher = cursor.execute("""
+                SELECT active FROM staff WHERE staff_id = ?
+            """, (staff_id,)).fetchone()
+
+            if not teacher or teacher["active"] != 1:
+                rejected.append({
+                    "event_id": event_id,
+                    "reason": "Unknown or inactive teacher"
+                })
+                continue
+
+            previous = cursor.execute("""
+                SELECT event_type, timestamp_local
+                FROM attendance_events
+                WHERE staff_id = ?
+                ORDER BY timestamp_local DESC, id DESC
+                LIMIT 1
+            """, (staff_id,)).fetchone()
+
+            if previous:
+                previous_time = parse_timestamp(
+                    previous["timestamp_local"]
+                )
+
+                if previous_time is None or event_time < previous_time:
+                    rejected.append({
+                        "event_id": event_id,
+                        "reason": "Event timestamp is earlier than previous event"
+                    })
+                    continue
+
+                elapsed = event_time - previous_time
+
+                if previous["event_type"] == event_type:
+                    if event_type == "IN" and elapsed > timedelta(hours=16):
+                        pass
+                    else:
+                        rejected.append({
+                            "event_id": event_id,
+                            "reason": (
+                                "ALREADY IN" if event_type == "IN"
+                                else "NOT CHECKED IN"
+                            )
+                        })
+                        continue
+
+            elif event_type == "OUT":
+                rejected.append({
+                    "event_id": event_id,
+                    "reason": "NOT CHECKED IN"
+                })
                 continue
 
             try:
                 cursor.execute("""
                     INSERT INTO attendance_events (
-                        event_id,
-                        sequence_no,
-                        staff_id,
-                        event_type,
-                        timestamp_local,
-                        device_id,
-                        sync_status
+                        event_id, sequence_no, staff_id,
+                        event_type, timestamp_local,
+                        device_id, sync_status
                     )
                     VALUES (?, ?, ?, ?, ?, ?, 'SYNCED')
                 """, (
-                    event["event_id"],
-                    sequence_no,
-                    event["staff_id"],
-                    event["event_type"],
-                    event["timestamp_local"],
-                    event["device_id"]
+                    event_id, sequence, staff_id,
+                    event_type, timestamp, device_id
                 ))
 
                 imported += 1
 
-            except sqlite3.IntegrityError as error:
+            except sqlite3.IntegrityError:
                 rejected.append({
-                    "event_id": event["event_id"],
-                    "reason": str(error)
+                    "event_id": event_id,
+                    "reason": "Database constraint rejected event"
                 })
 
         connection.commit()
 
         return jsonify({
-            "success": True,
+            "success": len(rejected) == 0,
             "imported": imported,
             "duplicates": duplicates,
+            "rejected_count": len(rejected),
             "rejected": rejected
-        })
+        }), 200 if not rejected else 207
 
-    except Exception as error:
-
-        if connection:
-            connection.rollback()
-
-        return jsonify({
-            "success": False,
-            "error": str(error)
-        }), 500
+    except Exception:
+        connection.rollback()
+        app.logger.exception("Event import failed")
+        return error("Event import failed. Check the server log.", 500)
 
     finally:
-        if connection:
-            connection.close()
+        connection.close()
+
 
 # ==========================================
-# WEBSITE USB SYNCHRONIZATION
+# USB SYNCHRONIZATION
 # ==========================================
-
-sync_lock = threading.Lock()
-
 
 @app.route("/api/sync", methods=["POST"])
 def synchronize_attendance():
 
     if not sync_lock.acquire(blocking=False):
-        return jsonify({
-            "success": False,
-            "error": "Synchronization is already running."
-        }), 409
+        return error("Synchronization is already running.", 409)
 
     try:
         script_path = PROJECT_ROOT / "backend" / "sync_serial.py"
@@ -854,48 +897,45 @@ def synchronize_attendance():
         )
 
         output = result.stdout or ""
-        errors = result.stderr or ""
 
         success = (
-            "SYNCHRONIZATION FINISHED" in output
-            or "No attendance records found." in output
+            result.returncode == 0
+            and (
+                "SYNCHRONIZATION FINISHED" in output
+                or "No attendance records found." in output
+            )
         )
 
         return jsonify({
             "success": success,
             "message": (
                 "Synchronization completed."
-                if success
-                else "Synchronization failed."
+                if success else "Synchronization failed."
             ),
             "output": output,
-            "errors": errors
+            "errors": result.stderr or ""
         }), 200 if success else 500
 
     except subprocess.TimeoutExpired:
-        return jsonify({
-            "success": False,
-            "error": "Synchronization timed out."
-        }), 504
+        return error("Synchronization timed out.", 504)
 
-    except Exception as error:
-        return jsonify({
-            "success": False,
-            "error": str(error)
-        }), 500
+    except Exception:
+        app.logger.exception("USB synchronization failed")
+        return error("USB synchronization failed.", 500)
 
     finally:
         sync_lock.release()
 
+
 # ==========================================
-# START SERVER
+# STARTUP
 # ==========================================
 
 if __name__ == "__main__":
-    # Local-network mode: laptop hosts the database and dashboard.
-    # ESP32 and administrator phone must be on the same trusted Wi-Fi.
+    initialize_database()
+
     app.run(
-        host="0.0.0.0",
+        host="127.0.0.1",
         port=5000,
         debug=False,
         threaded=True
