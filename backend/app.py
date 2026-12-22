@@ -276,37 +276,93 @@ def assign_template(staff_id):
             connection.close()
 
 
+
 # ==========================================
-# MISSING CHECKOUT HELPER
+# DAILY ATTENDANCE HELPER
 # ==========================================
 
-def get_missing_checkouts(cursor, selected_date):
+def get_daily_attendance(cursor, selected_date):
 
     cursor.execute("""
         SELECT
+            e.id,
+            e.event_id,
+            e.sequence_no,
             e.staff_id,
             s.name,
             e.event_type,
-            e.timestamp_local
+            e.timestamp_local,
+            e.device_id,
+            e.sync_status
         FROM attendance_events e
         JOIN staff s ON s.staff_id = e.staff_id
         WHERE substr(e.timestamp_local, 1, 10) = ?
-        ORDER BY e.staff_id, e.timestamp_local DESC, e.id DESC
+        ORDER BY e.timestamp_local ASC, e.id ASC
     """, (selected_date,))
 
-    latest_events = {}
+    events = cursor.fetchall()
 
-    for row in cursor.fetchall():
+    grouped = {}
 
-        staff_id = row["staff_id"]
+    for event in events:
 
-        if staff_id not in latest_events:
-            latest_events[staff_id] = dict(row)
+        staff_id = event["staff_id"]
+
+        if staff_id not in grouped:
+            grouped[staff_id] = {
+                "staff_id": staff_id,
+                "name": event["name"],
+                "in_time": None,
+                "out_time": None,
+                "last_event": None,
+                "event_count": 0
+            }
+
+        record = grouped[staff_id]
+
+        record["event_count"] += 1
+        record["last_event"] = event["event_type"]
+
+        if event["event_type"] == "IN":
+            if record["in_time"] is None:
+                record["in_time"] = event["timestamp_local"]
+
+        elif event["event_type"] == "OUT":
+            record["out_time"] = event["timestamp_local"]
+
+    attendance = []
+
+    for record in grouped.values():
+
+        if record["in_time"] is None:
+            record["status"] = "Missing IN"
+
+        elif record["last_event"] == "IN":
+            record["status"] = "Missing OUT"
+
+        else:
+            record["status"] = "Completed"
+
+        attendance.append(record)
+
+    attendance.sort(
+        key=lambda item: item["staff_id"]
+    )
+
+    return attendance
+
+
+def get_missing_checkouts(cursor, selected_date):
+
+    attendance = get_daily_attendance(
+        cursor,
+        selected_date
+    )
 
     return [
         record
-        for record in latest_events.values()
-        if record["event_type"] == "IN"
+        for record in attendance
+        if record["status"] == "Missing OUT"
     ]
 
 
@@ -377,6 +433,7 @@ def dashboard_summary():
             connection.close()
 
 
+
 # ==========================================
 # DAILY ATTENDANCE
 # ==========================================
@@ -394,29 +451,15 @@ def daily_attendance():
         connection = get_connection()
         cursor = connection.cursor()
 
-        cursor.execute("""
-            SELECT
-                e.id,
-                e.event_id,
-                e.sequence_no,
-                e.staff_id,
-                s.name,
-                e.event_type,
-                e.timestamp_local,
-                e.device_id,
-                e.sync_status
-            FROM attendance_events e
-            JOIN staff s ON s.staff_id = e.staff_id
-            WHERE substr(e.timestamp_local, 1, 10) = ?
-            ORDER BY e.timestamp_local DESC, e.id DESC
-        """, (selected_date,))
-
-        events = [dict(row) for row in cursor.fetchall()]
+        attendance = get_daily_attendance(
+            cursor,
+            selected_date
+        )
 
         return jsonify({
             "date": selected_date,
-            "total_events": len(events),
-            "attendance": events
+            "total_records": len(attendance),
+            "attendance": attendance
         })
 
     except Exception as error:
@@ -492,6 +535,7 @@ def attendance_history():
             connection.close()
 
 
+
 # ==========================================
 # MISSING CHECKOUTS API
 # ==========================================
@@ -509,7 +553,10 @@ def missing_checkouts():
         connection = get_connection()
         cursor = connection.cursor()
 
-        missing = get_missing_checkouts(cursor, selected_date)
+        missing = get_missing_checkouts(
+            cursor,
+            selected_date
+        )
 
         return jsonify({
             "date": selected_date,
@@ -523,6 +570,7 @@ def missing_checkouts():
     finally:
         if connection:
             connection.close()
+
 
 
 # ==========================================
@@ -844,8 +892,11 @@ def synchronize_attendance():
 # ==========================================
 
 if __name__ == "__main__":
+    # Local-network mode: laptop hosts the database and dashboard.
+    # ESP32 and administrator phone must be on the same trusted Wi-Fi.
     app.run(
-        host="127.0.0.1",
+        host="0.0.0.0",
         port=5000,
-        debug=True
+        debug=False,
+        threaded=True
     )

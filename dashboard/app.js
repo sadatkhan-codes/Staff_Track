@@ -40,11 +40,14 @@ document.addEventListener("DOMContentLoaded", () => {
 
     loadDashboard();
 
+    // Refresh visible dashboard data while the phone/laptop is connected
+    // to the same local Wi-Fi network as the Flask server.
     setInterval(() => {
-        if (currentPage === "overview") {
-            loadDashboard();
+        loadDashboard();
+        if (currentPage !== "overview") {
+            refreshCurrentPage();
         }
-    }, 30000);
+    }, 5000);
 
 });
 

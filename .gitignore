@@ -1,16 +1,7 @@
-# Python environment and cache
 venv/
-.venv/
 __pycache__/
-*.py[cod]
-
-# Local database and backups (never commit staff attendance data)
+*.pyc
 data/*.db
 data/*.db-shm
 data/*.db-wal
-backups/
-
-# Local/editor files
-.vscode/
-.DS_Store
-Thumbs.db
+.env

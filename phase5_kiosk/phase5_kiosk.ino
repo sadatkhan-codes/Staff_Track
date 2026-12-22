@@ -1,3 +1,4 @@
+
 #include <Wire.h>
 #include <SPI.h>
 #include <SD.h>
@@ -54,6 +55,7 @@ const unsigned long BUTTON_DEBOUNCE = 50;
 
 unsigned long lastActivity = 0;
 unsigned long lastSDCheck = 0;
+unsigned long diagnosticTimer = 0;
 
 int selectedMode = 0;
 
@@ -86,7 +88,6 @@ void showMessage(String line1, String line2 = "") {
 
   display.display();
 }
-
 
 void showClock() {
 
@@ -146,7 +147,6 @@ void greenBlink() {
   digitalWrite(GREEN_LED, LOW);
 }
 
-
 void redBlink() {
 
   digitalWrite(RED_LED, HIGH);
@@ -155,22 +155,59 @@ void redBlink() {
 }
 
 // ==========================================
+// 5A. STARTUP LED TEST
+// ==========================================
+
+void testLEDs() {
+
+  Serial.println("[LED] Starting LED test");
+
+  showMessage("LED TEST", "GREEN");
+
+  greenBlink();
+
+  delay(500);
+
+  showMessage("LED TEST", "RED");
+
+  redBlink();
+
+  delay(500);
+
+  Serial.println("[LED] Green test completed");
+  Serial.println("[LED] Red test completed");
+
+  showMessage("LED TEST", "COMPLETED");
+
+  delay(1000);
+}
+
+// ==========================================
 // 6. SD CARD FUNCTIONS
 // ==========================================
 
 bool initializeSD() {
 
+  Serial.println("[SD] Initializing");
+
   if (!SD.begin(SD_CS)) {
+
+    Serial.println("[SD ERROR] Initialization failed");
+
     return false;
   }
 
   if (SD.cardType() == CARD_NONE) {
+
+    Serial.println("[SD ERROR] No card detected");
+
     return false;
   }
 
+  Serial.println("[SD OK] Ready");
+
   return true;
 }
-
 
 void checkSD() {
 
@@ -182,11 +219,16 @@ void checkSD() {
 
   if (!sdReady) {
 
+    Serial.println("[SD] Retrying");
+
     sdReady = initializeSD();
 
     if (sdReady) {
+
       loadAttendance();
-      showMessage("STORAGE READY", "StaffPulse");
+
+      showMessage("STORAGE READY", "STAFF_TRACK");
+
       delay(1000);
     }
   }
@@ -292,72 +334,22 @@ void loadAttendance() {
   }
 
   file.close();
+
+  Serial.print("[SD] Events loaded: ");
+  Serial.println(totalEvents);
+
+  Serial.print("[SD] Sequence: ");
+  Serial.println(sequenceNumber);
 }
 
 // ==========================================
-// 9. CLEAR OLD ATTENDANCE DATA
+// 9. CLEAR COMMAND - DISABLED FOR SAFETY
 // ==========================================
 
-bool clearAttendance() {
+void clearAttendance() {
 
-  if (!sdReady) {
-
-    Serial.println("CLEAR FAILED: SD NOT READY");
-    return false;
-  }
-
-  // Delete previous attendance file
-
-  if (SD.exists(FILE_NAME)) {
-
-    if (!SD.remove(FILE_NAME)) {
-
-      Serial.println("CLEAR FAILED: DELETE ERROR");
-      return false;
-    }
-  }
-
-  // Create a fresh empty file
-
-  File newFile = SD.open(FILE_NAME, FILE_WRITE);
-
-  if (!newFile) {
-
-    sdReady = false;
-
-    Serial.println("CLEAR FAILED: FILE CREATION ERROR");
-    return false;
-  }
-
-  newFile.close();
-
-  // Reset event counters
-
-  totalEvents = 0;
-  sequenceNumber = 0;
-
-  // Reset staff attendance status
-
-  for (int i = 1; i <= 3; i++) {
-
-    staffInside[i] = false;
-    lastEventTime[i] = 0;
-  }
-
-  Serial.println("---------------------");
-  Serial.println("ATTENDANCE DATA CLEARED");
-  Serial.println("TOTAL EVENTS: 0");
-  Serial.println("SEQUENCE: 0");
-  Serial.println("T001: OUTSIDE");
-  Serial.println("T002: OUTSIDE");
-  Serial.println("T003: OUTSIDE");
-  Serial.println("RTC: UNCHANGED");
-  Serial.println("---------------------");
-
-  showMessage("DATA CLEARED", "SYSTEM RESET");
-  delay(1500);
-
-  return true;
+  Serial.println("CLEAR DISABLED");
+  Serial.println("Attendance records have NOT been deleted.");
 }
 
 // ==========================================
@@ -366,7 +358,7 @@ bool clearAttendance() {
 
 bool saveAttendance(int id, String type) {
 
-  if (!sdReady) {
+  if (!sdReady || !rtcReady || !clockValid) {
     return false;
   }
 
@@ -423,7 +415,11 @@ bool saveAttendance(int id, String type) {
   File file = SD.open(FILE_NAME, FILE_APPEND);
 
   if (!file) {
+
+    Serial.println("[ERROR] SD file open failed");
+
     sdReady = false;
+
     return false;
   }
 
@@ -433,31 +429,42 @@ bool saveAttendance(int id, String type) {
   file.close();
 
   if (written != record.length()) {
+
+    Serial.println("[ERROR] SD write incomplete");
+
     sdReady = false;
+
     return false;
   }
 
   sequenceNumber = nextSequence;
   totalEvents++;
 
+  Serial.print("[SAVED] ");
+  Serial.println(record);
+
   return true;
 }
 
 // ==========================================
-// 10A. SEND ATTENDANCE TO LAPTOP
+// 10A. USB SYNCHRONISATION
 // ==========================================
 
 void sendAttendanceForSync() {
 
   if (!sdReady) {
+
     Serial.println("SYNC_ERROR: SD NOT READY");
+
     return;
   }
 
   File file = SD.open(FILE_NAME, FILE_READ);
 
   if (!file) {
+
     Serial.println("SYNC_ERROR: FILE OPEN FAILED");
+
     return;
   }
 
@@ -466,9 +473,11 @@ void sendAttendanceForSync() {
   while (file.available()) {
 
     String line = file.readStringUntil('\n');
+
     line.trim();
 
     if (line.length() > 0) {
+
       Serial.print("EVENT:");
       Serial.println(line);
     }
@@ -478,6 +487,14 @@ void sendAttendanceForSync() {
 
   Serial.println("SYNC_END");
 }
+
+// ==========================================
+// 10B. WIFI
+// ==========================================
+
+// Wi-Fi is intentionally disabled.
+// The previous Wi-Fi test triggered an ESP32 brownout.
+// USB synchronisation remains available.
 
 // ==========================================
 // 11. SERIAL MOCK FINGERPRINT
@@ -532,6 +549,7 @@ void processAttendance(int id) {
   if (id == 0) {
 
     showMessage("SCAN TIMEOUT", "Try again");
+
     delay(1500);
 
     return;
@@ -547,8 +565,6 @@ void processAttendance(int id) {
 
     return;
   }
-
-  // TOO SOON CHECK
 
   if (
     lastEventTime[id] != 0 &&
@@ -582,6 +598,9 @@ void processAttendance(int id) {
     if (!saveAttendance(id, "IN")) {
 
       showMessage("STORAGE ERROR");
+
+      redBlink();
+
       return;
     }
 
@@ -589,7 +608,10 @@ void processAttendance(int id) {
 
     lastEventTime[id] = millis();
 
-    showMessage(staffIDs[id] + " IN", "SAVED SUCCESSFULLY");
+    showMessage(
+      staffIDs[id] + " IN",
+      "SAVED SUCCESSFULLY"
+    );
 
     greenBlink();
 
@@ -614,6 +636,9 @@ void processAttendance(int id) {
     if (!saveAttendance(id, "OUT")) {
 
       showMessage("STORAGE ERROR");
+
+      redBlink();
+
       return;
     }
 
@@ -621,7 +646,10 @@ void processAttendance(int id) {
 
     lastEventTime[id] = millis();
 
-    showMessage(staffIDs[id] + " OUT", "SAVED SUCCESSFULLY");
+    showMessage(
+      staffIDs[id] + " OUT",
+      "SAVED SUCCESSFULLY"
+    );
 
     greenBlink();
 
@@ -652,6 +680,7 @@ void setClock(String command) {
   if (result != 6) {
 
     Serial.println("INVALID FORMAT");
+
     return;
   }
 
@@ -665,6 +694,7 @@ void setClock(String command) {
   ) {
 
     Serial.println("INVALID DATE/TIME");
+
     return;
   }
 
@@ -677,6 +707,7 @@ void setClock(String command) {
   Serial.println("CLOCK UPDATED");
 
   showMessage("CLOCK UPDATED", "TIME SET SUCCESS");
+
   delay(1500);
 }
 
@@ -717,6 +748,8 @@ void checkSerialCommands() {
     Serial.print("RTC STATUS: ");
     Serial.println(clockValid ? "READY" : "CHECK REQUIRED");
 
+    Serial.println("WIFI STATUS: DISABLED");
+
     Serial.print("TOTAL EVENTS: ");
     Serial.println(totalEvents);
 
@@ -733,6 +766,11 @@ void checkSerialCommands() {
     Serial.println(staffInside[3] ? "INSIDE" : "OUTSIDE");
 
     Serial.println("---------------------");
+  }
+
+  else if (command.length() > 0) {
+
+    Serial.println("UNKNOWN COMMAND");
   }
 }
 
@@ -766,6 +804,7 @@ bool buttonPressed(int pin) {
 void setup() {
 
   Serial.begin(115200);
+
   Serial.setTimeout(100);
 
   Wire.begin(21, 22);
@@ -793,9 +832,15 @@ void setup() {
     }
   }
 
-  showMessage("STAFFPULSE", "Starting...");
+  showMessage("STAFF_TRACK", "Starting...");
+
+  // LED TEST
+
+  testLEDs();
 
   // RTC
+
+  Serial.println("[RTC] Initializing");
 
   rtcReady = rtc.begin();
 
@@ -811,21 +856,46 @@ void setup() {
     ) {
       clockValid = false;
     }
+
+    Serial.println("[RTC] Ready");
+
+  } else {
+
+    clockValid = false;
+
+    Serial.println("[RTC ERROR] Not detected");
   }
 
   // SD CARD
 
+  Serial.println("[SD] Initializing");
+
   sdReady = initializeSD();
 
   if (sdReady) {
+
     loadAttendance();
+
+    Serial.println("[SD] Attendance loaded");
   }
 
+  // WIFI DISABLED
+
+  Serial.println("[WIFI] Disabled");
+  Serial.println("[SYSTEM] Offline mode");
+
+  // STARTUP
+
   Serial.println();
-  Serial.println("STAFFPULSE STARTED");
-  Serial.println("Type STATUS");
-  Serial.println("Type CLEAR to erase attendance data");
-  Serial.println("Type SETTIME YYYY-MM-DD HH:MM:SS");
+  Serial.println("==========================");
+  Serial.println("STAFF_TRACK STARTED");
+  Serial.println("==========================");
+
+  Serial.println("Commands:");
+  Serial.println("STATUS");
+  Serial.println("SETTIME YYYY-MM-DD HH:MM:SS");
+  Serial.println("SYNC");
+  Serial.println("CLEAR (disabled)");
 
   if (!sdReady) {
 
@@ -839,12 +909,14 @@ void setup() {
 
   else {
 
-    showMessage("STAFFPULSE", "SYSTEM READY");
+    showMessage("STAFF_TRACK", "SYSTEM READY");
   }
 
   delay(1500);
 
   lastActivity = millis();
+
+  Serial.println("[READY] Main loop starting");
 }
 
 // ==========================================
@@ -852,6 +924,13 @@ void setup() {
 // ==========================================
 
 void loop() {
+
+  if (millis() - diagnosticTimer >= 5000) {
+
+    diagnosticTimer = millis();
+
+    Serial.println("[RUNNING] Main loop working");
+  }
 
   checkSD();
 
