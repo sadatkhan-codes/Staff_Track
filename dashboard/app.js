@@ -1,66 +1,177 @@
-const API = "";
 
-const today = new Date().toLocaleDateString("en-CA");
+"use strict";
+
+// ==========================================
+// STAFF_TRACK FRONTEND
+// Connected to the existing Flask API.
+// ==========================================
+
+const API = "";
+const $ = (id) => document.getElementById(id);
+
+const PAGE_INFO = {
+    overview: {
+        title: "Overview",
+        subtitle: "Monitor staff attendance and system activity."
+    },
+    staff: {
+        title: "Staff Management",
+        subtitle: "Manage registered staff members."
+    },
+    attendance: {
+        title: "Daily Attendance",
+        subtitle: "Review attendance sessions and missing checkouts."
+    },
+    history: {
+        title: "Attendance History",
+        subtitle: "Search individual attendance events."
+    },
+    reports: {
+        title: "Reports",
+        subtitle: "Export attendance records."
+    },
+    sync: {
+        title: "USB Synchronization",
+        subtitle: "Transfer attendance events from the ESP32 kiosk."
+    },
+    system: {
+        title: "System Status",
+        subtitle: "Check the local backend and database."
+    }
+};
 
 let currentPage = "overview";
 let toastTimer = null;
+let staffCache = [];
+let syncRunning = false;
+
+const today = getLocalDate();
 
 
-// ------------------------------------------
+// ==========================================
 // INITIALIZATION
-// ------------------------------------------
+// ==========================================
 
 document.addEventListener("DOMContentLoaded", () => {
-
-    document.getElementById("current-date").textContent =
-        new Date().toLocaleDateString("en-IN", {
+    $("current-date").textContent = new Date().toLocaleDateString(
+        "en-IN",
+        {
+            weekday: "short",
             day: "numeric",
             month: "short",
             year: "numeric"
-        });
+        }
+    );
 
-    document.getElementById("attendance-filter").value = today;
-    document.getElementById("history-start").value = today;
-    document.getElementById("history-end").value = today;
-    document.getElementById("report-start").value = today;
-    document.getElementById("report-end").value = today;
+    $("attendance-filter").value = today;
+    $("history-start").value = today;
+    $("history-end").value = today;
+    $("report-start").value = today;
+    $("report-end").value = today;
 
-    document.querySelectorAll(".nav-btn").forEach(button => {
-
+    document.querySelectorAll(".nav-btn[data-page]").forEach(button => {
         button.addEventListener("click", () => {
             navigateTo(button.dataset.page);
         });
-
     });
 
-    document.getElementById("staff-form").addEventListener(
-        "submit",
-        addStaff
-    );
+    document.querySelectorAll("[data-goto]").forEach(button => {
+        button.addEventListener("click", () => {
+            navigateTo(button.dataset.goto);
+        });
+    });
+
+    $("refresh-button").addEventListener("click", refreshCurrentPage);
+    $("staff-refresh").addEventListener("click", loadStaff);
+    $("system-refresh").addEventListener("click", loadSystem);
+    $("attendance-search").addEventListener("click", loadAttendance);
+    $("history-search").addEventListener("click", loadHistory);
+    $("download-report").addEventListener("click", downloadReport);
+    $("sync-button").addEventListener("click", synchronizeAttendance);
+
+    $("staff-form").addEventListener("submit", addStaff);
 
     loadDashboard();
+    loadStaff().catch(() => {});
 
-    // Refresh visible dashboard data while the phone/laptop is connected
-    // to the same local Wi-Fi network as the Flask server.
+    // Refresh the current view periodically without repeatedly
+    // launching the USB synchronization process.
     setInterval(() => {
-        loadDashboard();
-        if (currentPage !== "overview") {
-            refreshCurrentPage();
+        if (currentPage === "overview") {
+            loadDashboard();
+        } else if (currentPage === "system") {
+            loadSystem();
         }
-    }, 5000);
-
+    }, 30000);
 });
 
 
-// ------------------------------------------
+// ==========================================
+// API HELPER
+// ==========================================
+
+async function api(path, options = {}) {
+    const response = await fetch(API + path, {
+        ...options,
+        headers: {
+            ...(options.body ? { "Content-Type": "application/json" } : {}),
+            ...(options.headers || {})
+        }
+    });
+
+    const contentType = response.headers.get("content-type") || "";
+
+    if (contentType.includes("application/json")) {
+        const data = await response.json();
+
+        if (!response.ok) {
+            throw new Error(
+                data.error || data.message || `Request failed (${response.status})`
+            );
+        }
+
+        return data;
+    }
+
+    if (!response.ok) {
+        throw new Error(`Request failed (${response.status})`);
+    }
+
+    return response;
+}
+
+function getLocalDate() {
+    const now = new Date();
+    const year = now.getFullYear();
+    const month = String(now.getMonth() + 1).padStart(2, "0");
+    const day = String(now.getDate()).padStart(2, "0");
+
+    return `${year}-${month}-${day}`;
+}
+
+function queryString(values) {
+    const params = new URLSearchParams();
+
+    Object.entries(values).forEach(([key, value]) => {
+        if (value !== undefined && value !== null && value !== "") {
+            params.set(key, value);
+        }
+    });
+
+    return params.toString();
+}
+
+
+// ==========================================
 // NAVIGATION
-// ------------------------------------------
+// ==========================================
 
 function navigateTo(page) {
+    if (!PAGE_INFO[page]) return;
 
     currentPage = page;
 
-    document.querySelectorAll(".nav-btn").forEach(button => {
+    document.querySelectorAll(".nav-btn[data-page]").forEach(button => {
         button.classList.toggle(
             "active",
             button.dataset.page === page
@@ -68,398 +179,287 @@ function navigateTo(page) {
     });
 
     document.querySelectorAll(".page").forEach(section => {
-        section.classList.toggle(
-            "active",
-            section.id === page
-        );
+        section.classList.toggle("active", section.id === page);
     });
 
-    const titles = {
-        overview: ["Dashboard", "Attendance overview and daily activity"],
-        staff: ["Teachers", "Manage registered teachers"],
-        attendance: ["Attendance", "View date-wise attendance records"],
-        history: ["Attendance History", "Search previous attendance records"],
-        reports: ["Reports", "Generate and export attendance reports"],
-        sync: ["Synchronisation", "Transfer ESP32 records into the database"],
-        system: ["System", "Monitor application and database status"]
-    };
-
-    document.getElementById("page-title").textContent =
-        titles[page][0];
-
-    document.getElementById("page-subtitle").textContent =
-        titles[page][1];
+    $("page-title").textContent = PAGE_INFO[page].title;
+    $("page-subtitle").textContent = PAGE_INFO[page].subtitle;
 
     refreshCurrentPage();
-
 }
-
 
 function refreshCurrentPage() {
+    const actions = {
+        overview: loadDashboard,
+        staff: loadStaff,
+        attendance: loadAttendance,
+        history: loadHistory,
+        reports: loadStaff,
+        sync: () => Promise.resolve(),
+        system: loadSystem
+    };
 
-    switch (currentPage) {
+    const action = actions[currentPage];
 
-        case "overview":
-            loadDashboard();
-            break;
-
-        case "staff":
-            loadStaff();
-            break;
-
-        case "attendance":
-            loadAttendance();
-            break;
-
-        case "history":
-            loadHistory();
-            break;
-
-        case "system":
-            loadSystem();
-            break;
-
+    if (action) {
+        Promise.resolve(action()).catch(error => {
+            showToast(error.message, true);
+        });
     }
-
 }
 
 
-// ------------------------------------------
-// API HELPER
-// ------------------------------------------
+// ==========================================
+// GENERAL HELPERS
+// ==========================================
 
-async function api(url, options = {}) {
-
-    const response = await fetch(API + url, {
-        headers: {
-            "Content-Type": "application/json",
-            ...(options.headers || {})
-        },
-        ...options
-    });
-
-    let data = {};
-
-    try {
-        data = await response.json();
-    } catch {
-        data = {};
-    }
-
-    if (!response.ok) {
-
-        const error = new Error(
-            data.error || data.message || "Request failed"
-        );
-
-        error.data = data;
-
-        throw error;
-    }
-
-    return data;
-}
-
-
-// ------------------------------------------
-// NOTIFICATIONS
-// ------------------------------------------
-
-function showToast(message, type = "success") {
-
-    const toast = document.getElementById("toast");
+function showToast(message, isError = false) {
+    const toast = $("toast");
 
     toast.textContent = message;
-    toast.className = "toast show " + type;
+    toast.className = isError ? "toast show error" : "toast show";
 
     clearTimeout(toastTimer);
 
     toastTimer = setTimeout(() => {
         toast.className = "toast";
     }, 3500);
-
 }
-
-
-// ------------------------------------------
-// HTML HELPERS
-// ------------------------------------------
 
 function escapeHTML(value) {
-
-    return String(value ?? "").replace(/[&<>"']/g, character => {
-
-        const entities = {
-            "&": "&amp;",
-            "<": "&lt;",
-            ">": "&gt;",
-            '"': "&quot;",
-            "'": "&#039;"
-        };
-
-        return entities[character];
-
-    });
-
+    return String(value ?? "").replace(/[&<>"']/g, character => ({
+        "&": "&amp;",
+        "<": "&lt;",
+        ">": "&gt;",
+        '"': "&quot;",
+        "'": "&#039;"
+    })[character]);
 }
 
-
 function formatTime(value) {
+    if (!value) return "—";
 
-    if (!value) return "-";
+    const parsed = new Date(value);
 
-    const date = new Date(value);
-
-    if (isNaN(date.getTime())) {
-        return String(value);
+    if (Number.isNaN(parsed.getTime())) {
+        return escapeHTML(value);
     }
 
-    return date.toLocaleTimeString("en-IN", {
+    return parsed.toLocaleTimeString("en-IN", {
         hour: "2-digit",
         minute: "2-digit",
         hour12: true
     });
-
 }
-
 
 function formatDateTime(value) {
+    if (!value) return "—";
 
-    if (!value) return "-";
+    const parsed = new Date(value);
 
-    const date = new Date(value);
-
-    if (isNaN(date.getTime())) {
-        return String(value);
+    if (Number.isNaN(parsed.getTime())) {
+        return escapeHTML(value);
     }
 
-    return date.toLocaleString("en-IN");
+    return parsed.toLocaleString("en-IN", {
+        day: "2-digit",
+        month: "short",
+        year: "numeric",
+        hour: "2-digit",
+        minute: "2-digit",
+        hour12: true
+    });
+}
 
+function formatDuration(minutes) {
+    const value = Number(minutes) || 0;
+    const hours = Math.floor(value / 60);
+    const remaining = value % 60;
+
+    return `${hours}h ${remaining}m`;
+}
+
+function statusPill(status) {
+    const value = String(status || "").toLowerCase();
+
+    if (value === "inside" || value === "active" || value === "synced") {
+        return `<span class="pill pill-success">${escapeHTML(status)}</span>`;
+    }
+
+    if (value === "missed out" || value === "inactive" || value === "rejected") {
+        return `<span class="pill pill-danger">${escapeHTML(status)}</span>`;
+    }
+
+    if (value === "completed") {
+        return `<span class="pill pill-success">Completed</span>`;
+    }
+
+    if (value === "pending") {
+        return `<span class="pill pill-warning">Pending</span>`;
+    }
+
+    return `<span class="pill pill-neutral">${escapeHTML(status || "Unknown")}</span>`;
+}
+
+function setTableMessage(id, columns, message) {
+    $(id).innerHTML = `
+        <tr>
+            <td colspan="${columns}" class="empty-cell">
+                ${escapeHTML(message)}
+            </td>
+        </tr>
+    `;
 }
 
 
-function getArray(data, keys) {
-
-    if (Array.isArray(data)) return data;
-
-    for (const key of keys) {
-        if (Array.isArray(data?.[key])) {
-            return data[key];
-        }
-    }
-
-    return [];
-
-}
-
-
-// ------------------------------------------
-// DASHBOARD
-// ------------------------------------------
+// ==========================================
+// OVERVIEW
+// ==========================================
 
 async function loadDashboard() {
-
     try {
-
-        const summary = await api("/api/dashboard/summary");
-
-        document.getElementById("total-staff").textContent =
-            summary.total_staff ?? summary.staff_count ?? 0;
-
-        document.getElementById("active-staff").textContent =
-            summary.active_staff ?? 0;
-
-        document.getElementById("today-in").textContent =
-            summary.today_in ?? summary.total_in ?? 0;
-
-        document.getElementById("today-out").textContent =
-            summary.today_out ?? summary.total_out ?? 0;
-
-        document.getElementById("missing-count").textContent =
-            summary.missing_checkouts ?? summary.missing_count ?? 0;
-
-
-        const daily = await api(
-            `/api/attendance/daily?date=${encodeURIComponent(today)}`
-        );
-
-        const records = getArray(daily, [
-            "attendance",
-            "records",
-            "data"
+        const [summary, daily] = await Promise.all([
+            api("/api/dashboard/summary"),
+            api(`/api/attendance/daily?date=${encodeURIComponent(today)}`)
         ]);
 
-        renderDailyTable("dashboard-table", records);
+        $("total-staff").textContent = summary.total_staff ?? 0;
+        $("active-staff").textContent = summary.active_staff ?? 0;
+        $("today-in").textContent = summary.today_in ?? 0;
+        $("today-out").textContent = summary.today_out ?? 0;
+        $("missing-count").textContent = summary.missing_checkouts ?? 0;
+
+        renderAttendanceTable(
+            "overview-table",
+            daily.attendance || [],
+            5,
+            true
+        );
 
     } catch (error) {
-
-        console.error(error);
-
-        document.getElementById("dashboard-table").innerHTML =
-            `<tr><td colspan="5" class="empty">
-                Unable to load dashboard records.
-            </td></tr>`;
-
-        showToast("Dashboard could not be loaded.", "error");
-
+        setTableMessage("overview-table", 5, "Unable to load attendance.");
+        showToast(error.message, true);
     }
-
 }
 
-
-function renderDailyTable(tableId, records) {
-
-    const table = document.getElementById(tableId);
-
+function renderAttendanceTable(targetId, records, columns, overview = false) {
     if (!records.length) {
-
-        table.innerHTML = `
-            <tr>
-                <td colspan="5" class="empty">
-                    No attendance records found.
-                </td>
-            </tr>
-        `;
-
+        setTableMessage(targetId, columns, "No attendance records for this date.");
         return;
     }
 
-    table.innerHTML = records.map(record => {
+    $(targetId).innerHTML = records.map(record => {
+        const status = record.status || "Unknown";
 
-        const staffId = record.staff_id ?? record.teacher_id ?? "-";
-        const name = record.name ?? record.staff_name ?? "-";
-
-        const inTime = record.in_time ?? record.first_in ?? record.check_in;
-        const outTime = record.out_time ?? record.last_out ?? record.check_out;
-
-        const status = record.status ??
-            (inTime && !outTime ? "Missing OUT" : "Completed");
+        if (overview) {
+            return `
+                <tr>
+                    <td>${escapeHTML(record.staff_id)}</td>
+                    <td>${escapeHTML(record.name)}</td>
+                    <td>${formatTime(record.in_time)}</td>
+                    <td>${formatTime(record.out_time)}</td>
+                    <td>${statusPill(status)}</td>
+                </tr>
+            `;
+        }
 
         return `
             <tr>
-                <td>${escapeHTML(staffId)}</td>
-                <td>${escapeHTML(name)}</td>
-                <td>${escapeHTML(formatTime(inTime))}</td>
-                <td>${escapeHTML(formatTime(outTime))}</td>
-                <td>
-                    <span class="badge ${
-                        status.toLowerCase().includes("missing")
-                        ? "badge-warning"
-                        : "badge-success"
-                    }">
-                        ${escapeHTML(status)}
-                    </span>
-                </td>
+                <td>${escapeHTML(record.staff_id)}</td>
+                <td>${escapeHTML(record.name)}</td>
+                <td>${formatTime(record.in_time)}</td>
+                <td>${formatTime(record.out_time)}</td>
+                <td>${formatDuration(record.worked_minutes)}</td>
+                <td>${statusPill(status)}</td>
             </tr>
         `;
-
     }).join("");
-
 }
 
 
-// ------------------------------------------
-// TEACHER MANAGEMENT
-// ------------------------------------------
+// ==========================================
+// STAFF MANAGEMENT
+// ==========================================
 
 async function loadStaff() {
+    const data = await api("/api/staff");
 
-    try {
+    staffCache = data.staff || [];
 
-        const data = await api("/api/staff");
+    $("staff-count-label").textContent =
+        `${data.total ?? staffCache.length} staff records`;
 
-        const staff = getArray(data, ["staff", "data", "records"]);
-
-        const table = document.getElementById("staff-table");
-
-        if (!staff.length) {
-
-            table.innerHTML = `
-                <tr>
-                    <td colspan="5" class="empty">
-                        No teachers registered.
-                    </td>
-                </tr>
-            `;
-
-            return;
-        }
-
-        table.innerHTML = staff.map(person => {
-
-            const active =
-                person.active === 1 ||
-                person.active === true ||
-                person.active === "1";
-
-            return `
-                <tr>
-
-                    <td>${escapeHTML(person.staff_id)}</td>
-
-                    <td>${escapeHTML(person.name)}</td>
-
-                    <td>${escapeHTML(person.template_id ?? "Not assigned")}</td>
-
-                    <td>
-                        <span class="badge ${
-                            active ? "badge-success" : "badge-danger"
-                        }">
-                            ${active ? "Active" : "Inactive"}
-                        </span>
-                    </td>
-
-                    <td class="actions">
-
-                        ${
-                            active
-                            ? `
-                                <button class="btn-small"
-                                    onclick="assignTemplate('${escapeHTML(person.staff_id)}')">
-                                    Template
-                                </button>
-
-                                <button class="btn-small danger"
-                                    onclick="deactivateStaff('${escapeHTML(person.staff_id)}')">
-                                    Deactivate
-                                </button>
-                            `
-                            : `<span class="muted">No actions</span>`
-                        }
-
-                    </td>
-
-                </tr>
-            `;
-
-        }).join("");
-
-    } catch (error) {
-
-        console.error(error);
-
-        showToast("Unable to load teachers.", "error");
-
-    }
-
+    renderStaffTable();
+    populateStaffFilters();
 }
 
+function renderStaffTable() {
+    if (!staffCache.length) {
+        setTableMessage("staff-table", 5, "No staff records found.");
+        return;
+    }
+
+    $("staff-table").innerHTML = staffCache.map(person => {
+        const active = Number(person.active) === 1;
+        const status = active ? "Active" : "Inactive";
+
+        const action = active
+            ? `<button class="action-button danger"
+                       data-action="deactivate"
+                       data-id="${escapeHTML(person.staff_id)}">
+                    Deactivate
+               </button>`
+            : `<button class="action-button"
+                       data-action="reactivate"
+                       data-id="${escapeHTML(person.staff_id)}">
+                    Reactivate
+               </button>`;
+
+        return `
+            <tr>
+                <td>${escapeHTML(person.staff_id)}</td>
+                <td>${escapeHTML(person.name)}</td>
+                <td>${statusPill(status)}</td>
+                <td>${person.template_id == null
+                    ? '<span class="pill pill-neutral">Not linked</span>'
+                    : escapeHTML(person.template_id)}</td>
+                <td><div class="action-group">${action}</div></td>
+            </tr>
+        `;
+    }).join("");
+
+    $("staff-table").querySelectorAll("[data-action]").forEach(button => {
+        button.addEventListener("click", () => {
+            const action = button.dataset.action;
+            const staffId = button.dataset.id;
+
+            if (action === "deactivate") {
+                changeStaffStatus(staffId, "deactivate");
+            } else {
+                changeStaffStatus(staffId, "reactivate");
+            }
+        });
+    });
+}
 
 async function addStaff(event) {
-
     event.preventDefault();
 
-    const staffId = document.getElementById("staff-id").value.trim();
-    const name = document.getElementById("staff-name").value.trim();
+    const staffId = $("staff-id").value.trim();
+    const name = $("staff-name").value.trim();
+    const message = $("staff-message");
+
+    message.textContent = "";
+    message.className = "form-message";
 
     if (!staffId || !name) {
-        showToast("Enter both teacher ID and name.", "error");
+        message.textContent = "Enter both a Staff ID and a name.";
+        message.classList.add("error");
         return;
     }
 
     try {
-
-        await api("/api/staff", {
+        const result = await api("/api/staff", {
             method: "POST",
             body: JSON.stringify({
                 staff_id: staffId,
@@ -467,588 +467,296 @@ async function addStaff(event) {
             })
         });
 
-        document.getElementById("staff-form").reset();
+        message.textContent = result.message || "Staff member added.";
+        message.classList.add("success");
 
-        document.getElementById("staff-message").textContent =
-            "Teacher added successfully.";
+        $("staff-form").reset();
 
-        showToast("Teacher added successfully.");
-
-        loadStaff();
-        loadDashboard();
+        await loadStaff();
+        showToast("Staff member added successfully.");
 
     } catch (error) {
-
-        document.getElementById("staff-message").textContent =
-            error.message;
-
-        showToast(error.message, "error");
-
+        message.textContent = error.message;
+        message.classList.add("error");
     }
-
 }
 
+async function changeStaffStatus(staffId, action) {
+    const label = action === "deactivate" ? "deactivate" : "reactivate";
 
-async function deactivateStaff(staffId) {
-
-    if (!confirm(`Deactivate teacher ${staffId}?`)) {
+    if (!confirm(`Are you sure you want to ${label} ${staffId}?`)) {
         return;
     }
 
     try {
-
-        await api(
-            `/api/staff/${encodeURIComponent(staffId)}/deactivate`,
+        const result = await api(
+            `/api/staff/${encodeURIComponent(staffId)}/${action}`,
             { method: "PUT" }
         );
 
-        showToast("Teacher deactivated.");
-
-        loadStaff();
-        loadDashboard();
+        showToast(result.message || "Staff status updated.");
+        await loadStaff();
 
     } catch (error) {
-
-        showToast(error.message, "error");
-
+        showToast(error.message, true);
     }
+}
 
+function populateStaffFilters() {
+    const selects = [
+        $("history-staff"),
+        $("report-staff")
+    ];
+
+    selects.forEach(select => {
+        const previous = select.value;
+
+        select.innerHTML = '<option value="">All staff</option>';
+
+        staffCache.forEach(person => {
+            const option = document.createElement("option");
+            option.value = person.staff_id;
+            option.textContent = `${person.staff_id} — ${person.name}`;
+            select.appendChild(option);
+        });
+
+        select.value = previous;
+    });
 }
 
 
-async function assignTemplate(staffId) {
-
-    const templateId = prompt(
-        `Enter fingerprint template ID for ${staffId}:`
-    );
-
-    if (templateId === null || !templateId.trim()) {
-        return;
-    }
-
-    try {
-
-        await api(
-            `/api/staff/${encodeURIComponent(staffId)}/template`,
-            {
-                method: "PUT",
-                body: JSON.stringify({
-                    template_id: templateId.trim()
-                })
-            }
-        );
-
-        showToast("Fingerprint template assigned.");
-
-        loadStaff();
-
-    } catch (error) {
-
-        showToast(error.message, "error");
-
-    }
-
-}
-
-
-// ------------------------------------------
+// ==========================================
 // DAILY ATTENDANCE
-// ------------------------------------------
+// ==========================================
 
 async function loadAttendance() {
-
-    const selectedDate =
-        document.getElementById("attendance-filter").value || today;
+    const selectedDate = $("attendance-filter").value || today;
 
     try {
-
-        const data = await api(
-            `/api/attendance/daily?date=${encodeURIComponent(selectedDate)}`
-        );
-
-        const records = getArray(data, [
-            "attendance",
-            "records",
-            "data"
+        const [daily, missing] = await Promise.all([
+            api(`/api/attendance/daily?date=${encodeURIComponent(selectedDate)}`),
+            api(`/api/attendance/missing-checkouts?date=${encodeURIComponent(selectedDate)}`)
         ]);
 
-        renderDailyTable("attendance-table", records);
+        renderAttendanceTable(
+            "attendance-table",
+            daily.attendance || [],
+            6,
+            false
+        );
 
-        await loadMissing(selectedDate);
+        renderMissingTable(missing.missing_checkouts || []);
+
+        $("missing-total").textContent =
+            `${missing.total ?? 0} records`;
 
     } catch (error) {
+        setTableMessage("attendance-table", 6, error.message);
+        setTableMessage("missing-table", 4, "Unable to load missing checkouts.");
+        showToast(error.message, true);
+    }
+}
 
-        console.error(error);
-
-        showToast("Unable to load attendance.", "error");
-
+function renderMissingTable(records) {
+    if (!records.length) {
+        setTableMessage("missing-table", 4, "No missing checkouts for this date.");
+        return;
     }
 
+    $("missing-table").innerHTML = records.map(record => `
+        <tr>
+            <td>${escapeHTML(record.staff_id)}</td>
+            <td>${escapeHTML(record.name)}</td>
+            <td>${formatTime(record.in_time)}</td>
+            <td>${statusPill(record.status)}</td>
+        </tr>
+    `).join("");
 }
 
 
-async function loadMissing(selectedDate) {
-
-    try {
-
-        const data = await api(
-            `/api/attendance/missing-checkouts?date=${encodeURIComponent(selectedDate)}`
-        );
-
-        const records = getArray(data, [
-            "missing_checkouts",
-            "records",
-            "attendance",
-            "data"
-        ]);
-
-        const table = document.getElementById("missing-table");
-
-        if (!records.length) {
-
-            table.innerHTML = `
-                <tr>
-                    <td colspan="4" class="empty">
-                        No missing check-outs found.
-                    </td>
-                </tr>
-            `;
-
-            return;
-        }
-
-        table.innerHTML = records.map(record => {
-
-            return `
-                <tr>
-                    <td>${escapeHTML(record.staff_id ?? "-")}</td>
-                    <td>${escapeHTML(record.name ?? record.staff_name ?? "-")}</td>
-                    <td>${escapeHTML(formatTime(record.in_time ?? record.first_in))}</td>
-                    <td>
-                        <span class="badge badge-warning">
-                            Missing OUT
-                        </span>
-                    </td>
-                </tr>
-            `;
-
-        }).join("");
-
-    } catch (error) {
-
-        console.error(error);
-
-        document.getElementById("missing-table").innerHTML =
-            `<tr><td colspan="4" class="empty">
-                Unable to load missing check-outs.
-            </td></tr>`;
-
-    }
-
-}
-
-
-// ------------------------------------------
+// ==========================================
 // ATTENDANCE HISTORY
-// ------------------------------------------
+// ==========================================
 
 async function loadHistory() {
+    const startDate = $("history-start").value;
+    const endDate = $("history-end").value;
+    const staffId = $("history-staff").value;
 
-    const start = document.getElementById("history-start").value;
-    const end = document.getElementById("history-end").value;
-    const staffId = document.getElementById("history-staff").value.trim();
+    if (startDate && endDate && startDate > endDate) {
+        showToast("Start date cannot be after end date.", true);
+        return;
+    }
 
-    const params = new URLSearchParams();
-
-    if (start) params.set("start_date", start);
-    if (end) params.set("end_date", end);
-    if (staffId) params.set("staff_id", staffId);
+    const query = queryString({
+        start_date: startDate,
+        end_date: endDate,
+        staff_id: staffId
+    });
 
     try {
-
         const data = await api(
-            `/api/attendance/history?${params.toString()}`
+            `/api/attendance/history${query ? "?" + query : ""}`
         );
 
-        const records = getArray(data, [
-            "attendance",
-            "events",
-            "history",
-            "records",
-            "data"
-        ]);
+        const records = data.attendance || [];
 
-        const table = document.getElementById("history-table");
+        $("history-count").textContent =
+            `${data.total_events ?? records.length} events found`;
 
         if (!records.length) {
-
-            table.innerHTML = `
-                <tr>
-                    <td colspan="5" class="empty">
-                        No history records found.
-                    </td>
-                </tr>
-            `;
-
+            setTableMessage("history-table", 7, "No matching attendance events.");
             return;
         }
 
-        table.innerHTML = records.map(record => {
-
-            return `
-                <tr>
-
-                    <td>${escapeHTML(record.event_id ?? "-")}</td>
-
-                    <td>${escapeHTML(record.staff_id ?? "-")}</td>
-
-                    <td>
-                        <span class="badge ${
-                            record.event_type === "IN"
-                            ? "badge-success"
-                            : "badge-warning"
-                        }">
-                            ${escapeHTML(record.event_type ?? "-")}
-                        </span>
-                    </td>
-
-                    <td>${escapeHTML(formatDateTime(
-                        record.timestamp_local ?? record.timestamp
-                    ))}</td>
-
-                    <td>${escapeHTML(record.device_id ?? "-")}</td>
-
-                </tr>
-            `;
-
-        }).join("");
-
-    } catch (error) {
-
-        console.error(error);
-
-        document.getElementById("history-table").innerHTML =
-            `<tr><td colspan="5" class="empty">
-                History could not be loaded. Check the history API.
-            </td></tr>`;
-
-        showToast(error.message, "error");
-
-    }
-
-}
-
-
-// ------------------------------------------
-// CSV REPORT
-// ------------------------------------------
-
-function downloadReport() {
-
-    const start = document.getElementById("report-start").value;
-    const end = document.getElementById("report-end").value;
-    const staffId = document.getElementById("report-staff").value.trim();
-
-    if (!start || !end) {
-        showToast("Select both report dates.", "error");
-        return;
-    }
-
-    if (start > end) {
-        showToast("Start date cannot be after end date.", "error");
-        return;
-    }
-
-    const params = new URLSearchParams({
-        start_date: start,
-        end_date: end
-    });
-
-    if (staffId) {
-        params.set("staff_id", staffId);
-    }
-
-    window.location.href =
-        `/api/reports/attendance.csv?${params.toString()}`;
-
-}
-
-
-// ------------------------------------------
-// PRINT / SAVE PDF
-// ------------------------------------------
-
-async function printReport() {
-
-    const start = document.getElementById("report-start").value;
-    const end = document.getElementById("report-end").value;
-    const staffId = document.getElementById("report-staff").value.trim();
-
-    if (!start || !end || start > end) {
-        showToast("Please select a valid date range.", "error");
-        return;
-    }
-
-    const params = new URLSearchParams({
-        start_date: start,
-        end_date: end
-    });
-
-    if (staffId) {
-        params.set("staff_id", staffId);
-    }
-
-    try {
-
-        const data = await api(
-            `/api/attendance/history?${params.toString()}`
-        );
-
-        const records = getArray(data, [
-            "attendance",
-            "events",
-            "history",
-            "records",
-            "data"
-        ]);
-
-        if (!records.length) {
-            showToast("No records available for this report.", "error");
-            return;
-        }
-
-        const rows = records.map(record => `
+        $("history-table").innerHTML = records.map(event => `
             <tr>
-                <td>${escapeHTML(record.event_id ?? "-")}</td>
-                <td>${escapeHTML(record.staff_id ?? "-")}</td>
-                <td>${escapeHTML(record.name ?? record.staff_name ?? "-")}</td>
-                <td>${escapeHTML(record.event_type ?? "-")}</td>
-                <td>${escapeHTML(formatDateTime(
-                    record.timestamp_local ?? record.timestamp
-                ))}</td>
+                <td>${escapeHTML(event.event_id)}</td>
+                <td>${escapeHTML(event.staff_id)}</td>
+                <td>${escapeHTML(event.name)}</td>
+                <td>${event.event_type === "IN"
+                    ? '<span class="pill pill-success">IN</span>'
+                    : '<span class="pill pill-warning">OUT</span>'}</td>
+                <td>${formatDateTime(event.timestamp_local)}</td>
+                <td>${escapeHTML(event.device_id)}</td>
+                <td>${statusPill(event.sync_status)}</td>
             </tr>
         `).join("");
 
-        const reportWindow = window.open("", "_blank");
-
-        if (!reportWindow) {
-            showToast("Allow pop-ups to print the report.", "error");
-            return;
-        }
-
-        reportWindow.document.write(`
-            <!DOCTYPE html>
-            <html>
-            <head>
-                <title>STAFF_TRACK Attendance Report</title>
-
-                <style>
-                    body {
-                        font-family: Arial, sans-serif;
-                        padding: 30px;
-                        color: #222;
-                    }
-
-                    h1 {
-                        color: #174ea6;
-                        margin-bottom: 5px;
-                    }
-
-                    .subtitle {
-                        color: #666;
-                        margin-bottom: 25px;
-                    }
-
-                    table {
-                        width: 100%;
-                        border-collapse: collapse;
-                        margin-top: 20px;
-                    }
-
-                    th, td {
-                        border: 1px solid #ddd;
-                        padding: 10px;
-                        text-align: left;
-                        font-size: 12px;
-                    }
-
-                    th {
-                        background: #edf3ff;
-                    }
-
-                    @media print {
-                        button {
-                            display: none;
-                        }
-                    }
-                </style>
-            </head>
-
-            <body>
-
-                <h1>STAFF_TRACK</h1>
-
-                <div class="subtitle">
-                    Eden Pre-Primary School<br>
-                    Attendance Report: ${escapeHTML(start)} to ${escapeHTML(end)}
-                    <br>
-                    Generated: ${escapeHTML(new Date().toLocaleString("en-IN"))}
-                </div>
-
-                <button onclick="window.print()">
-                    Print / Save as PDF
-                </button>
-
-                <p>Total Records: ${records.length}</p>
-
-                <table>
-                    <thead>
-                        <tr>
-                            <th>Event ID</th>
-                            <th>Teacher ID</th>
-                            <th>Teacher Name</th>
-                            <th>Event</th>
-                            <th>Date & Time</th>
-                        </tr>
-                    </thead>
-
-                    <tbody>${rows}</tbody>
-                </table>
-
-            </body>
-            </html>
-        `);
-
-        reportWindow.document.close();
-
-        showToast("Report generated.");
-
     } catch (error) {
-
-        console.error(error);
-
-        showToast(
-            "Could not generate PDF report: " + error.message,
-            "error"
-        );
-
+        setTableMessage("history-table", 7, error.message);
+        showToast(error.message, true);
     }
-
 }
 
 
-// ------------------------------------------
-// ESP32 SYNCHRONISATION
-// ------------------------------------------
+// ==========================================
+// CSV REPORT
+// ==========================================
+
+function downloadReport() {
+    const startDate = $("report-start").value;
+    const endDate = $("report-end").value;
+    const staffId = $("report-staff").value;
+
+    if (startDate && endDate && startDate > endDate) {
+        showToast("Start date cannot be after end date.", true);
+        return;
+    }
+
+    const query = queryString({
+        start_date: startDate,
+        end_date: endDate,
+        staff_id: staffId
+    });
+
+    window.location.href =
+        `/api/reports/attendance.csv${query ? "?" + query : ""}`;
+}
+
+
+// ==========================================
+// USB SYNCHRONIZATION
+// ==========================================
 
 async function synchronizeAttendance() {
-
-    const button = document.getElementById("sync-button");
-    const status = document.getElementById("sync-status");
-    const results = document.getElementById("sync-results");
+    if (syncRunning) return;
 
     if (!confirm(
-        "Start synchronisation with the ESP32?\n\n" +
-        "Make sure the Arduino Serial Monitor is closed."
+        "Start USB synchronization now?\n\nMake sure the ESP32 is connected to this computer."
     )) {
         return;
     }
 
+    syncRunning = true;
+
+    const button = $("sync-button");
+    const status = $("sync-status");
+    const output = $("sync-output");
+
     button.disabled = true;
-    button.textContent = "⟳ Synchronising...";
-
-    status.textContent = "Connecting to ESP32...";
-    status.className = "sync-status loading";
-
-    results.textContent =
-        "Waiting for the ESP32 and database response...";
+    button.textContent = "Synchronizing...";
+    status.textContent = "USB synchronization is running. Please wait.";
+    status.className = "sync-status";
+    output.textContent = "Starting synchronization...\n";
 
     try {
-
-        const data = await api("/api/sync", {
+        const result = await api("/api/sync", {
             method: "POST"
         });
 
-        status.textContent =
-            data.message || "Synchronisation completed.";
+        output.textContent = [
+            result.output || "No console output returned.",
+            result.errors ? "\nERRORS:\n" + result.errors : ""
+        ].join("");
 
-        status.className = "sync-status success";
-
-        results.textContent =
-            data.output || "Synchronisation completed.";
-
-        if (data.errors) {
-            results.textContent += "\n\nERRORS:\n" + data.errors;
+        if (result.success) {
+            status.textContent = result.message || "Synchronization completed.";
+            status.className = "sync-status success";
+            showToast("Synchronization completed.");
+            await loadDashboard();
+            await loadSystem();
+        } else {
+            status.textContent = result.message || "Synchronization failed.";
+            status.className = "sync-status error";
+            showToast("Synchronization failed.", true);
         }
-
-        showToast("Synchronisation completed successfully.");
-
-        await loadDashboard();
-        await loadStaff();
 
     } catch (error) {
-
-        const data = error.data || {};
-
-        status.textContent =
-            "Synchronisation failed: " + error.message;
-
+        status.textContent = error.message;
         status.className = "sync-status error";
-
-        results.textContent =
-            data.output || error.message;
-
-        if (data.errors) {
-            results.textContent += "\n\nERRORS:\n" + data.errors;
-        }
-
-        showToast("Synchronisation failed.", "error");
+        output.textContent += "\n" + error.message;
+        showToast(error.message, true);
 
     } finally {
-
+        syncRunning = false;
         button.disabled = false;
-        button.textContent = "⟳ Synchronise Attendance";
-
+        button.textContent = "⇄ Start synchronization";
     }
-
 }
 
 
-// ------------------------------------------
+// ==========================================
 // SYSTEM STATUS
-// ------------------------------------------
+// ==========================================
 
 async function loadSystem() {
-
     try {
+        const [health, database] = await Promise.all([
+            api("/api/health"),
+            api("/api/database")
+        ]);
 
-        const health = await api("/api/health");
-        const database = await api("/api/database");
+        const backendOK = health.status === "OK";
+        const databaseOK = database.database === "CONNECTED";
 
-        document.getElementById("backend-status").textContent =
-            health.status === "ok" || health.success
-            ? "ONLINE"
-            : "CONNECTED";
+        $("backend-status").textContent =
+            backendOK ? "Operational" : "Unavailable";
 
-        document.getElementById("database-status").textContent =
-            database.database || "CONNECTED";
+        $("database-status").textContent =
+            databaseOK ? "Connected" : "Unavailable";
 
-        document.getElementById("system-staff").textContent =
-            database.staff_count ?? 0;
+        $("backend-dot").className =
+            backendOK ? "status-dot online" : "status-dot offline";
 
-        document.getElementById("system-events").textContent =
-            database.attendance_count ?? 0;
+        $("database-dot").className =
+            databaseOK ? "status-dot online" : "status-dot offline";
+
+        $("system-staff").textContent = database.staff_count ?? "—";
+        $("system-events").textContent = database.attendance_count ?? "—";
+
+        $("system-integrity").textContent =
+            database.integrity ? "Passed" : "Check required";
 
     } catch (error) {
+        $("backend-status").textContent = "Unavailable";
+        $("database-status").textContent = "Unavailable";
 
-        document.getElementById("backend-status").textContent =
-            "OFFLINE";
+        $("backend-dot").className = "status-dot offline";
+        $("database-dot").className = "status-dot offline";
 
-        document.getElementById("database-status").textContent =
-            "UNKNOWN";
+        $("system-integrity").textContent = "Unavailable";
 
-        showToast("Unable to check system status.", "error");
-
+        showToast(error.message, true);
     }
-
 }

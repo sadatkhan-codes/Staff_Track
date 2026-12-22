@@ -340,7 +340,7 @@ def deactivate_staff(staff_id):
     try:
         cursor = connection.execute("""
             UPDATE staff
-            SET active = 0, template_id = NULL
+            SET active = 0
             WHERE staff_id = ? AND active = 1
         """, (staff_id,))
 
