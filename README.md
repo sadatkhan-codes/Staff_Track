@@ -1,113 +1,368 @@
-# STAFF_TRACK v3 - Local Wi-Fi Sponsor Demo
+# STAFF_TRACK v3 — USB Serial Demonstration
 
-STAFF_TRACK is an offline-first attendance prototype. In this demo, the laptop runs the Flask website and keeps the SQLite database. The ESP32 and administrator phone connect to the same home/school Wi-Fi network. The ESP32 sends each saved SD-card event to the laptop over the local network; the phone opens the dashboard from the laptop and refreshes automatically.
+**An Offline Smart Staff Attendance Management System**
 
-**No cloud database, online hosting, WhatsApp service, or subscription is used.** Internet access is not required after Python packages and Arduino libraries are installed. The laptop must remain powered on and running the server during this demo.
+STAFF_TRACK is an offline staff attendance management prototype combining embedded hardware, biometric identification, local data storage, and a browser-based administrative dashboard.
 
-## What is included
+The ESP32 acts as the attendance-recording kiosk, while the laptop runs the Flask backend and maintains the SQLite database.
 
-- Existing Flask + SQLite backend and dashboard.
-- Existing USB serial synchronisation remains available.
-- Wi-Fi event synchronisation from ESP32 to laptop API.
-- Dashboard refresh every 5 seconds while the page is open.
-- Existing OLED, RTC, SD card, IN/OUT buttons, LEDs and serial mock fingerprint workflow.
-- Existing teacher, attendance, history and report features.
+The physical R307S fingerprint sensor is used for biometric enrollment and identification. Attendance events are recorded locally on the ESP32's microSD card and transferred to the laptop through USB Serial synchronization.
 
-## Important data safety
+**No cloud database, online hosting, Wi-Fi synchronization, or paid subscription is required.**
 
-1. Do not delete `data/staffpulse.db`.
-2. Do not type `CLEAR` into the ESP32 Serial Monitor.
-3. Keep a copy of your existing `data` folder before replacing code.
-4. The ESP32 keeps its attendance JSONL file on the microSD card. Wi-Fi synchronisation does not delete the SD file. The server safely ignores repeated event IDs.
+---
 
-The ZIP intentionally does not include your personal SQLite database. Copy the new code into your existing project and keep your original `data` folder.
+## 1. What's Included
 
-## Part A - Update the laptop project
+- ESP32-based attendance kiosk.
+- R307S fingerprint sensor for biometric enrollment and identification.
+- Flask backend and SQLite database.
+- Browser-based administrative dashboard.
+- USB Serial attendance synchronization.
+- OLED display for system information and feedback.
+- DS3231 real-time clock for timestamps.
+- MicroSD card for local attendance-event storage.
+- Physical IN and OUT buttons.
+- Green and red LED status indicators.
+- Staff management and attendance records.
 
-1. Make a backup copy of your current `Staff_Track` folder (or at minimum its `data` folder).
-2. Extract this ZIP.
-3. Copy the extracted project's `backend`, `dashboard`, `phase5_kiosk`, `requirements.txt`, `run_staff_track.bat`, and `.gitignore` into your existing `C:\Users\Sadat\Desktop\Staff_Track` folder.
-4. When Windows asks, replace the code files/folders. **Do not replace or delete the existing `data` folder.**
-5. Double-click `run_staff_track.bat`, or run the commands below in PowerShell:
+## 2. Hardware and Software
+
+### Hardware Components
+
+| Component | Purpose |
+|---|---|
+| ESP32 DevKit V1 | Main embedded controller |
+| R307S fingerprint sensor | Fingerprint enrollment and identification |
+| SSD1306 OLED | Display and system feedback |
+| DS3231 RTC | Independent date and time |
+| MicroSD module | Local attendance-event storage |
+| IN/OUT buttons | Attendance action selection |
+| Green and red LEDs | Visual status indication |
+
+### Software and Technologies
+
+| Technology | Purpose |
+|---|---|
+| Embedded C++ | ESP32 firmware |
+| Arduino IDE | Firmware development |
+| Python | Backend programming |
+| Flask | Local web server and API |
+| SQLite | Local structured database |
+| HTML, CSS, JavaScript | Administrative dashboard |
+| USB Serial | Attendance data synchronization |
+| Git and GitHub | Source-code management |
+
+## 3. System Architecture
+
+STAFF_TRACK uses a local architecture in which the ESP32 records attendance events and the laptop manages the synchronized database.
+
+### Attendance Data Flow
+
+1. An administrator creates a staff record through the software workflow.
+2. A fingerprint is enrolled using the physical R307S sensor.
+3. The fingerprint template is stored in the sensor's internal memory and associated with the staff member's assigned identity.
+4. During attendance, the sensor identifies the registered fingerprint.
+5. The staff member selects IN or OUT using the physical button.
+6. The ESP32 obtains the timestamp from the DS3231 RTC.
+7. The attendance event is written to the microSD card.
+8. USB Serial synchronization transfers saved attendance events to the laptop.
+9. The Flask backend processes the incoming records.
+10. SQLite stores the structured attendance events.
+11. The administrative dashboard displays the synchronized information.
+
+### Architecture Overview
+
+```text
+              STAFF MEMBER
+                    |
+             R307S FINGERPRINT
+                  SENSOR
+                    |
+             FINGERPRINT ID
+                    |
+               ESP32 KIOSK
+                    |
+              IN / OUT BUTTON
+                    |
+                DS3231 RTC
+                    |
+           ATTENDANCE EVENT
+                    |
+                 MICROSD
+                    |
+               USB SERIAL
+                    |
+              FLASK BACKEND
+                 (Laptop)
+                    |
+             SQLITE DATABASE
+                    |
+        ADMINISTRATIVE DASHBOARD
+```
+
+The microSD card provides local event storage, while the laptop's SQLite database provides structured attendance management.
+
+## 4. Data Safety Instructions
+
+Before updating the project:
+
+1. Back up your existing `Staff_Track` folder.
+2. Keep a separate backup of your existing `data` folder.
+3. Do not delete `data/staffpulse.db`.
+4. Do not type `CLEAR` into the ESP32 Serial Monitor.
+5. Do not format the microSD card.
+6. Do not overwrite your existing database with files from an update ZIP.
+
+The ESP32 maintains its attendance JSONL file on the microSD card. USB synchronization does not automatically delete the SD-card event file.
+
+The backend uses unique event IDs to prevent repeated synchronization from creating duplicate attendance records.
+
+## 5. Installation and Configuration
+
+### Part A — Update the Laptop Project
+
+1. Back up your existing `Staff_Track` folder.
+2. Extract the project update ZIP.
+3. Copy these items into your existing project directory:
+
+```text
+backend/
+dashboard/
+phase5_kiosk/
+requirements.txt
+run_staff_track.bat
+.gitignore
+```
+
+4. Replace existing code files when Windows asks.
+5. Do not replace or delete your original `data` folder.
+
+Your project directory should remain:
+
+```text
+C:\Users\Sadat\Desktop\Staff_Track
+```
+
+### Start the Flask Server
+
+Open PowerShell and run:
 
 ```powershell
 cd C:\Users\Sadat\Desktop\Staff_Track
+
 .\venv\Scripts\Activate.ps1
+
 pip install -r requirements.txt
+
 python backend\app.py
 ```
 
-Keep the server window open. The server listens on port 5000 on the laptop's local network interface.
+Alternatively, double-click:
 
-## Part B - Find the laptop's Wi-Fi address
-
-1. Keep the laptop connected to your home Wi-Fi.
-2. Open a second PowerShell window.
-3. Run:
-
-```powershell
-ipconfig
+```text
+run_staff_track.bat
 ```
 
-4. Under the **Wireless LAN adapter Wi-Fi** section, find **IPv4 Address**, for example `192.168.1.10`.
-5. On the laptop, open `http://127.0.0.1:5000/dashboard`.
-6. On your phone, connect to the same Wi-Fi and open `http://192.168.1.10:5000/dashboard`, replacing the example IP with your laptop's actual IPv4 address.
+Keep the server terminal open during the demonstration.
 
-If Windows Firewall asks whether Python can communicate on a network, allow it on **Private networks only**. Do not enable public-network access. If the phone cannot open the page, check that both devices are on the same Wi-Fi and that the Wi-Fi router does not have client/AP isolation enabled.
+Open the administrative dashboard on the laptop:
 
-## Part C - Configure ESP32 Wi-Fi
-
-Open `phase5_kiosk/phase5_kiosk.ino` in Arduino IDE. At the top, change these three lines:
-
-```cpp
-const char* WIFI_SSID = "YOUR_HOME_WIFI_NAME";
-const char* WIFI_PASSWORD = "YOUR_HOME_WIFI_PASSWORD";
-const char* SERVER_URL = "http://192.168.1.10:5000/api/events/import";
+```text
+http://127.0.0.1:5000/dashboard
 ```
 
-- Put your exact Wi-Fi name between the first quotes.
-- Put your Wi-Fi password between the second quotes.
-- Replace `192.168.1.10` with the laptop's IPv4 address from Part B.
-- ESP32 Wi-Fi uses 2.4 GHz. If your router has separate 2.4 GHz and 5 GHz names, choose the 2.4 GHz network.
-- Keep the laptop and ESP32 on the same home network.
+The Flask server and SQLite database operate locally on the laptop.
 
-Select the same ESP32 board and COM port you used previously, then upload the sketch. Required Arduino libraries are the same as your previous firmware, plus the ESP32 board's built-in `WiFi` and `HTTPClient` libraries. Do not format the SD card.
+## 6. ESP32 Firmware Setup
 
-**Do not share a screenshot or commit the sketch after entering your Wi-Fi password.** The Wi-Fi password is private. For a public GitHub repository, replace it with placeholders before committing.
+Open the firmware file:
 
-## Part D - Sponsor demo
+```text
+phase5_kiosk/phase5_kiosk.ino
+```
 
-1. Start the Flask server on the laptop and leave it running.
-2. Connect the phone to the same Wi-Fi. Open the laptop's IPv4 dashboard URL in the phone browser.
-3. Connect ESP32 by USB to the laptop. Open Arduino Serial Monitor at 115200 baud, with line ending set to **Newline** (or Both NL & CR).
-4. Wait for the ESP32 to print `WIFI CONNECTED. ESP32 IP: ...`. If it does not connect, verify Wi-Fi name, password, laptop IP and 2.4 GHz support.
-5. Press the physical IN button. When OLED says `READY: IN`, type `1` in Serial Monitor and press Enter. This is the current mock fingerprint input for T001.
-6. The ESP32 saves the event to microSD. Within approximately 15 seconds, it sends saved events to the laptop. The dashboard on the laptop and phone refreshes within approximately 5 seconds after the database receives the event.
-7. For checkout, press OUT, type `1`, and press Enter.
-8. Repeat with `2` for T002 or `3` for T003. Do not use `99` except when demonstrating unknown-ID rejection.
+Open it in Arduino IDE.
 
-The serial monitor is still used for mock fingerprint IDs because the physical fingerprint sensor has not yet been installed. The OLED and physical IN/OUT buttons remain part of the demonstration.
+Select the ESP32 board and the appropriate COM port.
 
-## How the data moves
+The firmware uses the existing hardware configuration and dependencies for:
 
-ESP32 button + mock ID -> RTC timestamp -> microSD JSONL record -> local Wi-Fi HTTP request -> Flask API on laptop -> SQLite database on laptop -> phone/laptop dashboard refresh.
+- R307S fingerprint sensor.
+- OLED display.
+- DS3231 RTC.
+- MicroSD storage.
+- IN/OUT buttons.
+- LED indicators.
+- USB Serial communication.
 
-The phone does not receive a direct ESP32 push notification. Its browser requests updated dashboard data from the laptop every five seconds. The phone must be on the same local Wi-Fi and the laptop server must be running.
+Upload the sketch to the ESP32.
 
-## Existing USB sync
+No Wi-Fi credentials, server IP address, wireless configuration, or HTTP synchronization settings are required for this USB-only demonstration.
 
-The old USB sync route and `backend/sync_serial.py` remain in the project. The Wi-Fi method and USB method both send the same event IDs; the backend's unique event ID check prevents duplicates if both methods send the same events.
+Do not format the microSD card.
 
-## Verification checklist
+## 7. Fingerprint Enrollment and Attendance Demonstration
 
-- Laptop dashboard opens at `127.0.0.1:5000/dashboard`.
-- Phone dashboard opens at `LAPTOP_IPV4:5000/dashboard`.
-- ESP32 Serial Monitor prints `WIFI CONNECTED` and an IP address.
-- After an IN/OUT event, Serial Monitor eventually prints `WIFI SYNC CHECK COMPLETE`.
-- The event appears on the phone dashboard after refresh.
-- Repeated Wi-Fi sync does not create duplicate database rows.
-- With Wi-Fi temporarily unavailable, events continue to be written to the SD card; they can upload after the connection returns.
+### Step 1 — Start the Laptop Server
 
-## Current deployment level
+Start the Flask server and open:
 
-This is a **local-network sponsor demo / prototype**, not final school deployment. The laptop is still the local server and database host. The phone is a dashboard client. There is no cloud database and no subscription. The firmware still uses serial mock IDs, not a fingerprint scanner. Before real school use, add administrator login/access control, secure network configuration, a tested backup/restore process, stable laptop IP or router reservation, physical fingerprint integration, and a proper device/SD recovery test. Do not expose port 5000 to the public internet.
+```text
+http://127.0.0.1:5000/dashboard
+```
+
+### Step 2 — Connect the ESP32
+
+Connect the ESP32 to the laptop using a USB data cable.
+
+Open Arduino IDE Serial Monitor using:
+
+- Baud rate: `115200`
+- Line ending: `Newline` or `Both NL & CR`
+
+### Step 3 — Register a Staff Member
+
+Create the staff member's record through the administrative software workflow.
+
+Assign the staff member an identification number, such as `T001`.
+
+### Step 4 — Enroll the Fingerprint
+
+Use the firmware's fingerprint enrollment workflow through the Serial Monitor.
+
+The R307S sensor guides the enrollment process, requiring the fingerprint to be scanned twice for confirmation.
+
+After successful enrollment, the fingerprint template is stored in the sensor's internal memory and associated with the registered staff identity.
+
+### Step 5 — Demonstrate Check-in
+
+1. Ask the registered staff member to scan their enrolled fingerprint.
+2. The R307S sensor identifies the fingerprint.
+3. Press the physical IN button.
+4. The ESP32 records the attendance event with the RTC timestamp.
+5. The event is saved locally on the microSD card.
+
+### Step 6 — Synchronize Attendance Through USB
+
+Use the existing USB Serial synchronization workflow to transfer saved attendance records to the laptop.
+
+The Flask backend processes the incoming events and imports them into SQLite.
+
+Check the administrative dashboard for the updated attendance record.
+
+### Step 7 — Demonstrate Check-out
+
+1. Scan the same registered fingerprint.
+2. Wait for successful identification.
+3. Press the physical OUT button.
+4. The ESP32 records the checkout event.
+5. Synchronize again through USB Serial.
+6. Verify that the checkout event appears in the dashboard.
+
+## 8. USB Synchronization Details
+
+USB Serial is the data-transfer mechanism used in this demonstration.
+
+The ESP32 stores attendance events locally before synchronization.
+
+The laptop receives these events through USB Serial communication. The Flask backend processes the incoming records and stores them in the SQLite database.
+
+Unique event IDs help prevent duplicate database entries when previously synchronized records are transferred again.
+
+The microSD card remains the local attendance-event storage location.
+
+## 9. Data Storage Locations
+
+| Storage | Location | Purpose |
+| ESP32 microSD card | `/staffpulse.jsonl` | Local attendance-event records |
+| Laptop | `data/staffpulse.db` | Structured SQLite database |
+| R307S sensor | Internal sensor memory | Fingerprint templates |
+
+Fingerprint templates are stored in the sensor's internal memory rather than being treated as ordinary attendance records in the laptop's SQLite database.
+
+## 10. Verification
+
+### ESP32 Hardware
+
+- ESP32 starts successfully.
+- OLED displays system information.
+- RTC provides the expected timestamp.
+- R307S sensor initializes successfully.
+- Fingerprint enrollment works.
+- Registered fingerprints can be identified.
+- IN button works.
+- OUT button works.
+- LED feedback works.
+- SD card initializes successfully.
+- Attendance events are written to the SD card.
+
+### Laptop Backend
+
+- Flask server starts successfully.
+- Dashboard opens at `127.0.0.1:5000/dashboard`.
+- SQLite database is accessible.
+- Staff records can be created.
+- Fingerprint identities are associated with staff records.
+- USB Serial synchronization works.
+- Imported events appear in the dashboard.
+- Repeated synchronization does not create duplicate database records.
+
+### Data Integrity
+
+- Events remain stored on the SD card after synchronization.
+- Attendance records contain the expected staff ID and timestamp.
+- Unknown fingerprints are rejected.
+- Existing database records are preserved.
+
+## 11. Current Prototype Status and Limitations
+
+STAFF_TRACK v3 is an **offline USB-connected attendance demonstration prototype**, not a completed institutional deployment.
+
+The prototype includes:
+
+- ESP32-based attendance recording.
+- Physical R307S fingerprint enrollment and identification.
+- Local microSD event storage.
+- RTC-based timestamps.
+- Physical IN/OUT controls.
+- Laptop-hosted Flask backend.
+- Laptop-hosted SQLite database.
+- USB Serial synchronization.
+- Browser-based administrative dashboard.
+
+The laptop must be powered on and the Flask server must be running during synchronization.
+
+There is no cloud database, online hosting, Wi-Fi synchronization, or subscription-based service.
+
+### Future Improvements
+
+1. Administrator authentication and access control.
+2. More robust synchronization and recovery.
+3. Multiple kiosk support.
+4. Monthly attendance reports and PDF generation.
+5. Improved power management.
+6. Secure backup and data recovery.
+7. Privacy-conscious biometric management and retention policies.
+
+Before real institutional deployment, the system would require additional security, reliability, backup, and recovery testing.
+
+## 12. Project Information
+
+**Project:** STAFF_TRACK
+
+**Description:** Offline Smart Staff Attendance Management System
+
+**Developer:** Mohd Sadat Khan
+
+**Institution:** Birla Institute of Technology, Mesra
+
+**Branch:** Electronics and Communication Engineering
+
+**Project Status:** Offline USB-connected prototype / sponsor demonstration
+
+**GitHub Repository:** [https://github.com/sadatkhan-codes/Staff_Track](https://github.com/sadatkhan-codes/Staff_Track)
+
+---
+
+*Built through experimentation, hardware troubleshooting, software development, and system integration.*
