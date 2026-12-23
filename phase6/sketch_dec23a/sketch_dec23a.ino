@@ -520,8 +520,41 @@ void loadAttendance() {
 
 void clearAttendance() {
 
-  Serial.println("CLEAR DISABLED");
-  Serial.println("Attendance records have NOT been deleted.");
+  if (!sdReady) {
+    Serial.println("RESET FAILED: SD NOT READY");
+    return;
+  }
+
+  if (SD.exists(FILE_NAME)) {
+    if (!SD.remove(FILE_NAME)) {
+      Serial.println("RESET FAILED: FILE DELETE ERROR");
+      return;
+    }
+  }
+
+  File newFile = SD.open(FILE_NAME, FILE_WRITE);
+
+  if (!newFile) {
+    Serial.println("RESET FAILED: FILE CREATE ERROR");
+    sdReady = false;
+    return;
+  }
+
+  newFile.flush();
+  newFile.close();
+
+  totalEvents = 0;
+  sequenceNumber = 0;
+
+  for (int i = 1; i <= 3; i++) {
+    staffInside[i] = false;
+    lastEventTime[i] = 0;
+  }
+
+  Serial.println("RESET SUCCESS");
+  Serial.println("SD ATTENDANCE: EMPTY");
+  Serial.println("EVENT COUNT: 0");
+  Serial.println("SEQUENCE: 0");
 }
 
 // ==========================================
